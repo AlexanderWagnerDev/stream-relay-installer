@@ -1,12 +1,74 @@
 version: 2
 updates:
-  - package-ecosystem: "github-actions"
-    directory: "/"
+  - package-ecosystem: docker-compose
+    directory: /
+    target-branch: main
     schedule:
-      interval: "daily" 
-    target-branch: "main"
-  - package-ecosystem: "github-actions"
-    directory: "/"
+      interval: daily
+    cooldown:
+      default-days: 0
+    open-pull-requests-limit: 10
+    groups:
+      compose-all:
+        patterns:
+          - "*"
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: main
     schedule:
-      interval: "daily"
-    target-branch: "beta"
+      interval: daily
+    cooldown:
+      default-days: 0
+    open-pull-requests-limit: 10
+    groups:
+      github-actions-all:
+        patterns:
+          - "*"
+  - package-ecosystem: docker-compose
+    directory: /
+    target-branch: beta
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 0
+    open-pull-requests-limit: 10
+    groups:
+      compose-all:
+        patterns:
+          - "*"
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: beta
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 0
+    open-pull-requests-limit: 10
+    groups:
+      github-actions-all:
+        patterns:
+          - "*"
+  - package-ecosystem: docker-compose
+    directory: /
+    target-branch: own
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 0
+    open-pull-requests-limit: 10
+    groups:
+      compose-all:
+        patterns:
+          - "*"
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: own
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 0
+    open-pull-requests-limit: 10
+    groups:
+      github-actions-all:
+        patterns:
+          - "*"
