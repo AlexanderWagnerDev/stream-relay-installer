@@ -127,8 +127,8 @@ class OpenRTMPTest(unittest.TestCase):
         self.assertFalse(any(a.startswith('PASSWORD=') for a in panel))
         self.assertIn('test-password', (self.root / 'calls.password').read_text())
         self.assertIn('SLS_API_KEY=' + SLS_KEY, panel)
-        self.assertEqual(SLS_KEY + '\n', (self.root / '.apikey').read_text())
-        self.assertIn('/stats?key=statskey', self.last_result.stdout)
+        self.assertEqual((self.root / '.apikey').read_text(), SLS_KEY + '\n')
+        self.assertIn('http://192.0.2.10:8789/stats?key=statskey', self.last_result.stdout)
         self.assertFalse(any(a.startswith('WEB_USERNAME=') or a.startswith('WEB_PASSWORD=') for a in panel))
         self.assertNotIn('RTMPPanel UI:', self.last_result.stdout)
 
@@ -147,11 +147,11 @@ class OpenRTMPTest(unittest.TestCase):
         panel = next(a for a in calls if a[:4] == ['run', '-d', '--name', 'slspanel'])
         key = (self.root / '.apikey').read_text().strip()
         self.assertRegex(key, r'^ak_[0-9a-f]{64}$')
-        self.assertEqual(0o600, (self.root / '.apikey').stat().st_mode & 0o777)
+        self.assertEqual((self.root / '.apikey').stat().st_mode & 0o777, 0o600)
         # The key reaches Docker through the client environment, not argv.
         self.assertIn('SLS_ADMIN_KEY', server)
         self.assertFalse(any(key in arg for arg in server))
-        self.assertEqual(key + '\n', (self.root / 'calls.sls_admin_key').read_text())
+        self.assertEqual((self.root / 'calls.sls_admin_key').read_text(), key + '\n')
         self.assertIn('SLS_API_KEY=' + key, panel)
 
     def test_sls_install_keeps_existing_key_for_new_database(self):
@@ -160,7 +160,7 @@ class OpenRTMPTest(unittest.TestCase):
         calls = self.run_script(['2', '1', 'n', 'n', 'n', 'y', 'n', 'n',
                                  'n', 'y', 'y', 'y', 'admin', 'test-password', 'n'])
         panel = next(a for a in calls if a[:4] == ['run', '-d', '--name', 'slspanel'])
-        self.assertEqual('ak_' + 'd' * 40 + '\n', (self.root / 'calls.sls_admin_key').read_text())
+        self.assertEqual((self.root / 'calls.sls_admin_key').read_text(), 'ak_' + 'd' * 40 + '\n')
         self.assertIn('SLS_API_KEY=ak_' + 'd' * 40, panel)
 
     def test_sls_install_does_not_seed_existing_database(self):
@@ -168,7 +168,7 @@ class OpenRTMPTest(unittest.TestCase):
                                  'n', 'y', 'y', 'y', 'admin', 'test-password', 'n'])
         server = next(a for a in calls if a[:4] == ['run', '-d', '--name', 'srtla-server'])
         self.assertNotIn('SLS_ADMIN_KEY', server)
-        self.assertEqual('\n', (self.root / 'calls.sls_admin_key').read_text())
+        self.assertEqual((self.root / 'calls.sls_admin_key').read_text(), '\n')
 
     def test_sls_panel_update_migrates_legacy_login_variables(self):
         self.env['MOCK_CONTAINERS'] = 'slspanel'
