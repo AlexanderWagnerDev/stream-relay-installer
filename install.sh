@@ -302,7 +302,7 @@ function print_available_services() {
     echo -e "${SUCCESS}SRTLA Sender URL ZUM SENDEN (Beispiel): srtla://${p_public_ip}:${p_srtla_port}?streamid=livekey${NC}"
     echo -e "${SUCCESS}SRT Sender URL ZUM SENDEN (Beispiel): srt://${p_public_ip}:${p_srt_sender_port}?streamid=livekey${NC}"
     echo -e "${SUCCESS}SRT Player URL ZUM EMPFANGEN (Beispiel): srt://${p_public_ip}:${p_srt_player_port}?streamid=playkey${NC}"
-    echo -e "${SUCCESS}SRT/SRTLA Statistiken URL (Beispiel; Stats-Key im SLSPanel): http://${p_public_ip}:${p_sls_stats_port}/stats?key=statskey${NC}"
+    echo -e "${SUCCESS}SRT/SRTLA Statistiken URL (Beispiel; Stats-Key im SLSPanel): ${SLS_STATS_SCHEME:-http}://${p_public_ip}:${p_sls_stats_port}/stats?key=statskey${NC}"
     echo -e "${SUCCESS}RTMP Statistiken/API URL: http://${p_public_ip}:${p_rtmp_stats_port}/api/v1/health${NC}"
     echo -e "${SUCCESS}RTMP Sende-URL (Beispiel; Wiedergabe-URL im Panel): rtmp://${p_public_ip}:${p_rtmp_port}/live/DEIN_PUBLISH_KEY${NC}"
     if [[ -n "$p_rtmppanel_port" ]]; then
@@ -316,7 +316,7 @@ function print_available_services() {
     echo -e "${SUCCESS}SRTLA Sender URL TO SEND (Example): srtla://${p_public_ip}:${p_srtla_port}?streamid=livekey${NC}"
     echo -e "${SUCCESS}SRT Sender URL TO SEND (Example): srt://${p_public_ip}:${p_srt_sender_port}?streamid=livekey${NC}"
     echo -e "${SUCCESS}SRT Player URL TO RECEIVE (Example): srt://${p_public_ip}:${p_srt_player_port}?streamid=playkey${NC}"
-    echo -e "${SUCCESS}SRT/SRTLA Statistics URL (Example; stats key from SLSPanel): http://${p_public_ip}:${p_sls_stats_port}/stats?key=statskey${NC}"
+    echo -e "${SUCCESS}SRT/SRTLA Statistics URL (Example; stats key from SLSPanel): ${SLS_STATS_SCHEME:-http}://${p_public_ip}:${p_sls_stats_port}/stats?key=statskey${NC}"
     echo -e "${SUCCESS}RTMP Stats/API URL: http://${p_public_ip}:${p_rtmp_stats_port}/api/v1/health${NC}"
     echo -e "${SUCCESS}RTMP publish URL (example; get playback URL from panel): rtmp://${p_public_ip}:${p_rtmp_port}/live/YOUR_PUBLISH_KEY${NC}"
     if [[ -n "$p_rtmppanel_port" ]]; then
