@@ -9,8 +9,10 @@ import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'install.sh'
 TOKEN = 'a' * 64
+SLS_KEY = 'ak_' + 'C' * 52
 MOCK = r'''#!/usr/bin/env python3
 import json, os, sys
+SLS_KEY = 'ak_' + 'C' * 52
 a = sys.argv[1:]
 with open(os.environ['CALLS'], 'a') as f:
     f.write(json.dumps(a) + '\n')
@@ -20,8 +22,16 @@ if a[:4] == ['run', '-d', '--name', 'slspanel'] and '-e' in a:
         f.write(os.environ.get('PASSWORD', '<unset>') + '\n')
 if a[:2] == ['network', 'connect'] and os.environ.get('FAIL_NETWORK_CONNECT'):
     sys.exit(1)
+if a[:2] == ['run', '-d'] and 'srtla-server' in a:
+    with open(os.environ['CALLS'] + '.sls_admin_key', 'a') as f:
+        f.write(os.environ.get('SLS_ADMIN_KEY', '<unset>') + '\n')
 if a[0] == 'logs' and a[1] == 'srtla-server':
-    print('Generated default admin API key: ' + 'c' * 64)
+    if os.environ.get('MOCK_LEGACY_SLS_LOG'):
+        print('Generated default admin API key: ' + 'c' * 64)
+    else:
+        # sls-srtla prints the key once on stderr.
+        print('sls-srtla: generated admin API key: ' + SLS_KEY, file=sys.stderr)
+        print('sls-srtla: store it now; it is not shown again', file=sys.stderr)
 elif a[0] == 'logs':
     print('Generated API token (stored in database /data/server.db):\n' + 'a' * 64)
 elif a[0] == 'inspect':
@@ -45,7 +55,7 @@ class OpenRTMPTest(unittest.TestCase):
         bindir = self.root / 'bin'
         bindir.mkdir()
         for name, code in {'docker': MOCK, 'sleep': '#!/bin/sh\nexit 0\n',
-                           'sudo': '#!/bin/sh\nexit 0\n', 'curl': '#!/bin/sh\necho 192.0.2.10\n'}.items():
+                           'sudo': '#!/bin/sh\n[ "$1" = test ] && [ -n "$MOCK_NO_SLS_DB" ] && exit 1\nexit 0\n', 'curl': '#!/bin/sh\necho 192.0.2.10\n'}.items():
             p = bindir / name
             p.write_text(code)
             p.chmod(0o755)
@@ -116,9 +126,49 @@ class OpenRTMPTest(unittest.TestCase):
         self.assertIn('PASSWORD', panel)
         self.assertFalse(any(a.startswith('PASSWORD=') for a in panel))
         self.assertIn('test-password', (self.root / 'calls.password').read_text())
-        self.assertIn('SLS_API_KEY=' + 'c' * 64, panel)
+        self.assertIn('SLS_API_KEY=' + SLS_KEY, panel)
+        self.assertEqual((self.root / '.apikey').read_text(), SLS_KEY + '\n')
+        self.assertIn('http://192.0.2.10:8789/stats?key=statskey', self.last_result.stdout)
         self.assertFalse(any(a.startswith('WEB_USERNAME=') or a.startswith('WEB_PASSWORD=') for a in panel))
         self.assertNotIn('RTMPPanel UI:', self.last_result.stdout)
+
+    def test_sls_install_extracts_legacy_log_key(self):
+        self.env['MOCK_LEGACY_SLS_LOG'] = '1'
+        calls = self.run_script(['2', '1', 'n', 'n', 'n', 'y', 'n', 'n',
+                                 'n', 'y', 'y', 'y', 'admin', 'test-password', 'n'])
+        panel = next(a for a in calls if a[:4] == ['run', '-d', '--name', 'slspanel'])
+        self.assertIn('SLS_API_KEY=' + 'c' * 64, panel)
+
+    def test_sls_install_seeds_admin_key_for_new_database(self):
+        self.env['MOCK_NO_SLS_DB'] = '1'
+        calls = self.run_script(['2', '1', 'n', 'n', 'n', 'y', 'n', 'n',
+                                 'n', 'y', 'y', 'y', 'admin', 'test-password', 'n'])
+        server = next(a for a in calls if a[:4] == ['run', '-d', '--name', 'srtla-server'])
+        panel = next(a for a in calls if a[:4] == ['run', '-d', '--name', 'slspanel'])
+        key = (self.root / '.apikey').read_text().strip()
+        self.assertRegex(key, r'^ak_[0-9a-f]{64}$')
+        self.assertEqual((self.root / '.apikey').stat().st_mode & 0o777, 0o600)
+        # The key reaches Docker through the client environment, not argv.
+        self.assertIn('SLS_ADMIN_KEY', server)
+        self.assertFalse(any(key in arg for arg in server))
+        self.assertEqual((self.root / 'calls.sls_admin_key').read_text(), key + '\n')
+        self.assertIn('SLS_API_KEY=' + key, panel)
+
+    def test_sls_install_keeps_existing_key_for_new_database(self):
+        self.env['MOCK_NO_SLS_DB'] = '1'
+        (self.root / '.apikey').write_text('ak_' + 'd' * 40 + '\n')
+        calls = self.run_script(['2', '1', 'n', 'n', 'n', 'y', 'n', 'n',
+                                 'n', 'y', 'y', 'y', 'admin', 'test-password', 'n'])
+        panel = next(a for a in calls if a[:4] == ['run', '-d', '--name', 'slspanel'])
+        self.assertEqual((self.root / 'calls.sls_admin_key').read_text(), 'ak_' + 'd' * 40 + '\n')
+        self.assertIn('SLS_API_KEY=ak_' + 'd' * 40, panel)
+
+    def test_sls_install_does_not_seed_existing_database(self):
+        calls = self.run_script(['2', '1', 'n', 'n', 'n', 'y', 'n', 'n',
+                                 'n', 'y', 'y', 'y', 'admin', 'test-password', 'n'])
+        server = next(a for a in calls if a[:4] == ['run', '-d', '--name', 'srtla-server'])
+        self.assertNotIn('SLS_ADMIN_KEY', server)
+        self.assertEqual((self.root / 'calls.sls_admin_key').read_text(), '\n')
 
     def test_sls_panel_update_migrates_legacy_login_variables(self):
         self.env['MOCK_CONTAINERS'] = 'slspanel'

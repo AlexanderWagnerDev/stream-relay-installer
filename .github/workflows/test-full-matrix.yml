@@ -1136,6 +1136,14 @@ jobs:
             KEY=$(cat .apikey)
             if [ -n "$KEY" ]; then
               echo "✅ .apikey exists and is non-empty (${#KEY} chars)"
+              # The key must authenticate against the sls-srtla /api/v1 API.
+              if curl -fsS -o /dev/null -H "Authorization: Bearer $KEY" http://127.0.0.1:8789/api/v1/streams; then
+                echo "✅ .apikey is accepted by the sls-srtla API"
+              else
+                echo "❌ .apikey is not accepted by the sls-srtla API"
+                docker logs srtla-server 2>&1 | grep -v 'admin API key' | tail -50
+                exit 1
+              fi
             else
               echo "⚠️  .apikey exists but is empty"
             fi

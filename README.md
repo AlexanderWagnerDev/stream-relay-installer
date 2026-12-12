@@ -27,7 +27,7 @@ curl -fL --proto '=https' --tlsv1.2 -o install.sh https://raw.githubusercontent.
 bash install.sh
 ```
 
-Choose German/English, installation or lifecycle action, services, ports and panel login. The script uses `beta` images for RTMP, RTMPPanel, SRTLA and SLSPanel; WUD retains its own latest tag. Start/stop/update/uninstall include RTMPPanel. Credentials are stored in `.rtmp_api_token` and `.rtmppanel_secret` with mode 600. Keep the secret with the panel database.
+Choose German/English, installation or lifecycle action, services, ports and panel login. The script uses `beta` images for RTMP, RTMPPanel, SRTLA and SLSPanel; WUD retains its own latest tag. Start/stop/update/uninstall include RTMPPanel. Credentials are stored in `.rtmp_api_token` and `.rtmppanel_secret` with mode 600. Keep the secret with the panel database. The SRTLA server is [sls-srtla](https://github.com/AlexanderWagnerDev/sls-srtla) (`/api/v1`) and needs the matching SLSPanel beta. For a new SRTLA volume the installer creates the admin API key itself and stores it in `.apikey` (mode 600); an existing SLS database is imported and keeps its keys. Statistics URLs use the per-stream stats key from SLSPanel (`/stats?key=sk_…`).
 
 ### Docker Compose
 
@@ -107,6 +107,8 @@ Die Compose-Datei startet Server und Panel gemeinsam; das Panel erreicht den Ser
 Das Panel läuft standardmäßig auf Port **8001**, die RTMP-API auf **8090**, RTMP auf **1935**. Streams im Panel anlegen und die dort angezeigten Sende-, Wiedergabe- und Statistik-URLs verwenden. Sende- und Wiedergabe-Keys können verschieden sein.
 
 [Konfiguration und Fehlerbehebung](docs/configuration.md) · [Migration von nginx](docs/migration.md)
+
+Der SRTLA-Server ist sls-srtla (`/api/v1`) und benötigt das passende SLSPanel-Beta. Bei einem neuen SRTLA-Volume erzeugt der Installer den Admin-API-Key selbst und speichert ihn in `.apikey`; eine bestehende SLS-Datenbank wird importiert und behält ihre Keys. Statistik-URLs verwenden den Stats-Key pro Stream aus SLSPanel (`/stats?key=sk_…`).
 
 Bei Updates `.env`, denselben Compose-Projektnamen, Datenvolumes und den festen `SECRET_KEY` behalten. `docker compose down -v` löscht Daten. Den interaktiven Installer und Compose als getrennte Installationswege behandeln; beim Wechsel Daten ausdrücklich migrieren.
 
