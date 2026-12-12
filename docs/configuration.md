@@ -42,15 +42,16 @@ Compose verwendet projektbezogene Volumes. Den Projektnamen bei Updates beibehal
 The default Compose deployment starts RTMP and RTMPPanel. Add SRTLA using:
 
 ```bash
-docker compose --profile srtla up -d srtla-server
-docker compose logs srtla-server
-# Copy the generated admin API key into SLS_API_KEY in .env.
+# New database: choose the admin API key yourself (at least 24 characters).
+echo "SLS_ADMIN_KEY=ak_$(openssl rand -hex 32)" >> .env
 docker compose --profile srtla up -d
 ```
 
+The SRTLA server is [sls-srtla](https://github.com/AlexanderWagnerDev/sls-srtla) with the `/api/v1` API and requires the matching SLSPanel beta. `SLS_ADMIN_KEY` only seeds an empty database and SLSPanel uses it unless `SLS_API_KEY` is set. Without `SLS_ADMIN_KEY`, sls-srtla prints a generated key once (`docker compose logs srtla-server`, line `generated admin API key: ak_…`); copy it into `SLS_API_KEY`. An existing SLS `streams.db` in the volume is backed up and imported on the first start and keeps its API keys, so keep using the existing `SLS_API_KEY`. Statistics URLs use the per-stream stats key shown by SLSPanel: `http://host:8789/stats?key=sk_…`.
+
 SLSPanel uses host port 8000, SRTLA stats 8789, SRT publishing 4001/UDP, playback 4000/UDP and SRTLA 5000/UDP. Both panels use PANEL_USERNAME/PANEL_PASSWORD, mapped to SLSPanel v0.0.21 USERNAME/PASSWORD. With REQUIRE_LOGIN=True, the password must not be empty or literally `password`. Use Docker Compose v2, and single-quote `.env` passwords containing `$`. Optionally set SLS_STATS_PUBLIC_DOMAIN_IP for browser-visible statistics URLs and SLS_STATS_SCHEME for http/https; the internal API address stays unchanged. WUD is available through the interactive installer; it is not part of this Compose stack.
 
-Mit `--profile srtla` den SRTLA-Server zuerst starten, den generierten Admin-API-Key aus dessen Logs nach `SLS_API_KEY` übernehmen und danach den gesamten Stack starten. SLSPanel läuft auf Port 8000. Bei aktivem Login ist ein nicht-leeres Passwort ungleich `password` erforderlich. Docker Compose v2 verwenden; Passwörter mit `$` in `.env` in einfache Anführungszeichen setzen. `SLS_STATS_PUBLIC_DOMAIN_IP` und `SLS_STATS_SCHEME` erlauben eine öffentliche Statistik-Domain mit HTTP/HTTPS unabhängig vom internen API-Endpunkt. WUD ist optional im interaktiven Installer enthalten. Die Compose-Volumes sind projektbezogen und unterscheiden sich von denen des Shell-Installers.
+Der SRTLA-Server ist sls-srtla mit der `/api/v1`-API und benötigt das passende SLSPanel-Beta. Bei einer neuen Datenbank `SLS_ADMIN_KEY` (mindestens 24 Zeichen) in `.env` setzen und `docker compose --profile srtla up -d` ausführen; SLSPanel verwendet diesen Key, sofern `SLS_API_KEY` leer ist. Ohne `SLS_ADMIN_KEY` gibt sls-srtla einmalig einen Key im Log aus (`generated admin API key: ak_…`), der nach `SLS_API_KEY` übernommen wird. Eine bestehende SLS-`streams.db` wird beim ersten Start gesichert und importiert und behält ihre API-Keys. Statistik-URLs verwenden den Stats-Key pro Stream aus SLSPanel: `http://host:8789/stats?key=sk_…`. SLSPanel läuft auf Port 8000. Bei aktivem Login ist ein nicht-leeres Passwort ungleich `password` erforderlich. Docker Compose v2 verwenden; Passwörter mit `$` in `.env` in einfache Anführungszeichen setzen. `SLS_STATS_PUBLIC_DOMAIN_IP` und `SLS_STATS_SCHEME` erlauben eine öffentliche Statistik-Domain mit HTTP/HTTPS unabhängig vom internen API-Endpunkt. WUD ist optional im interaktiven Installer enthalten. Die Compose-Volumes sind projektbezogen und unterscheiden sich von denen des Shell-Installers.
 
 The shell installer accepts `SLS_STATS_PUBLIC_DOMAIN_IP` and `SLS_STATS_SCHEME` as process environment overrides (for example, `SLS_STATS_PUBLIC_DOMAIN_IP=stats.example.com SLS_STATS_SCHEME=https bash install.sh`). On updates, legacy WEB_USERNAME/WEB_PASSWORD values migrate to USERNAME/PASSWORD unless current variables already exist. Invalid SLSPanel credentials abort an update before the running container is stopped.
 
