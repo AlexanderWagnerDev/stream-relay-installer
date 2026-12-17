@@ -1,11 +1,8 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["config:recommended"],
-  "ignorePresets": ["group:monorepos", "group:recommended"],
-  "dependencyDashboard": { "enabled": true },
-  "dependencyDashboardApproval": false,
-  "vulnerabilityAlerts": { "enabled": true },
-  "osvVulnerabilityAlerts": true,
+  "extends": [
+    "github>OpenRTMP/.github:renovate-preset"
+  ],
   "baseBranchPatterns": [
     "$default",
     "beta",
@@ -14,11 +11,5 @@
     "/^maintenance\\//",
     "/^stable\\//",
     "/^feature\\//"
-  ],
-  "minimumReleaseAge": null,
-  "prCreation": "immediate",
-  "prHourlyLimit": 0,
-  "lockFileMaintenance": {
-    "enabled": true
-  }
+  ]
 }
