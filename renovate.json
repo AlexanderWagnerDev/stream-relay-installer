@@ -11,5 +11,31 @@
     "/^maintenance\\//",
     "/^stable\\//",
     "/^feature\\//"
+  ],
+  "packageRules": [
+    {
+      "description": "Branch beta follows the beta channel of all relay images",
+      "matchBaseBranches": ["beta"],
+      "matchDatasources": ["docker"],
+      "matchPackageNames": [
+        "alexanderwagnerdev/rtmppanel",
+        "alexanderwagnerdev/rtmp-server",
+        "alexanderwagnerdev/slspanel",
+        "alexanderwagnerdev/srtla-server"
+      ],
+      "allowedVersions": "/^beta$/"
+    },
+    {
+      "description": "Branch own follows the own channel of all relay images",
+      "matchBaseBranches": ["own"],
+      "matchDatasources": ["docker"],
+      "matchPackageNames": [
+        "alexanderwagnerdev/rtmppanel",
+        "alexanderwagnerdev/rtmp-server",
+        "alexanderwagnerdev/slspanel",
+        "alexanderwagnerdev/srtla-server"
+      ],
+      "allowedVersions": "/^own$/"
+    }
   ]
 }
