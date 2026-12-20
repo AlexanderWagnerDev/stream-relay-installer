@@ -161,7 +161,19 @@ function extract_api_key() {
 
 function generate_sls_admin_key() {
   # sls-srtla accepts any admin key with at least 24 characters.
-  printf 'ak_%s\n' "$(openssl rand -hex 32 2>/dev/null || od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+  local random=""
+  random=$(openssl rand -hex 32 2>/dev/null) || random=""
+  if [[ -z "$random" ]]; then
+    random=$(python3 -c 'import secrets; print(secrets.token_hex(32))' 2>/dev/null) || random=""
+  fi
+  if [[ -z "$random" ]]; then
+    random=$(od -An -N32 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n') || random=""
+  fi
+  if [[ ! "$random" =~ ^[[:xdigit:]]{64}$ ]]; then
+    echo "Could not generate SLS admin API key." >&2
+    return 1
+  fi
+  printf 'ak_%s\n' "$random"
 }
 
 function extract_api_key_with_retry() {
@@ -445,6 +457,7 @@ function recreate_container() {
   local sls_username="" sls_password="" sls_old_username="" sls_old_password="" sls_login="false"
   local sls_username_present=0 sls_password_present=0
   local sls_stats_public="" sls_stats_scheme="http"
+  local sls_admin_key_value="" sls_admin_key_present=0
   local env_entry
   if [[ "$cname" == "slspanel" ]]; then
     while IFS= read -r env_entry; do
@@ -497,6 +510,12 @@ function recreate_container() {
         *) ;; # Keep unrelated container environment variables.
       esac
     fi
+    if [[ "$env_entry" == SLS_ADMIN_KEY=* ]]; then
+      # Keep the admin key out of argv; the Docker client reads it from its environment.
+      sls_admin_key_value="${env_entry#SLS_ADMIN_KEY=}"
+      sls_admin_key_present=1
+      continue
+    fi
     if [[ -n "$env_entry" && "$env_entry" != PATH=* && "$env_entry" != HOME=* ]]; then
       run_args+=(-e "$env_entry")
     fi
@@ -511,6 +530,9 @@ function recreate_container() {
     fi
     run_args+=(-e "SLS_STATS_PUBLIC_DOMAIN_IP=$sls_stats_public")
     run_args+=(-e "SLS_STATS_SCHEME=$sls_stats_scheme")
+  fi
+  if (( sls_admin_key_present )); then
+    run_args+=(-e SLS_ADMIN_KEY)
   fi
 
   if [[ "$cname" == "rtmppanel" ]]; then
@@ -598,7 +620,7 @@ function recreate_container() {
   fi
 
   # shellcheck disable=SC2086
-  if ! PASSWORD="$sls_password" docker run -d --name "$cname" $restart_flag "${run_args[@]}" "$image"; then
+  if ! PASSWORD="$sls_password" SLS_ADMIN_KEY="$sls_admin_key_value" docker run -d --name "$cname" $restart_flag "${run_args[@]}" "$image"; then
     [[ "$lang" == "de" ]] && echo -e "${ERROR}Container $cname konnte nicht gestartet werden.${NC}" >&2 || echo -e "${ERROR}Failed to start container $cname.${NC}" >&2
     return 1
   fi
@@ -1013,7 +1035,9 @@ if [[ "$mainaction" == "1" ]]; then
     sls_admin_key=""
     if ! sudo test -e "${volume_data_path}/streams.db"; then
       if [[ ! -s ".apikey" ]]; then
-        write_private_value .apikey "$(generate_sls_admin_key)"
+        # Abort instead of saving an invalid key that later runs would reuse.
+        new_sls_admin_key=$(generate_sls_admin_key) || exit 1
+        write_private_value .apikey "$new_sls_admin_key" || exit 1
       fi
       sls_admin_key=$(cat .apikey)
       srtla_key_args=(-e SLS_ADMIN_KEY)
