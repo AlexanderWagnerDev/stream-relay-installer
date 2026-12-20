@@ -153,8 +153,27 @@ function docker_pull_fallback() {
 
 function extract_api_key() {
   local apikey=""
-  apikey=$(docker logs srtla-server 2>/dev/null | grep "Generated default admin API key:" | sed 's/.*Generated default admin API key: \([A-Za-z0-9]*\).*/\1/' | tail -1)
+  # sls-srtla prints "generated admin API key: ak_..." once on stderr; the
+  # legacy SLS image printed "Generated default admin API key: ...".
+  apikey=$(docker logs srtla-server 2>&1 | sed -nE 's/.*([Gg]enerated admin API key|Generated default admin API key): ([A-Za-z0-9_]+).*/\2/p' | tail -1)
   echo "$apikey"
+}
+
+function generate_sls_admin_key() {
+  # sls-srtla accepts any admin key with at least 24 characters.
+  local random=""
+  random=$(openssl rand -hex 32 2>/dev/null) || random=""
+  if [[ -z "$random" ]]; then
+    random=$(python3 -c 'import secrets; print(secrets.token_hex(32))' 2>/dev/null) || random=""
+  fi
+  if [[ -z "$random" ]]; then
+    random=$(od -An -N32 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n') || random=""
+  fi
+  if [[ ! "$random" =~ ^[[:xdigit:]]{64}$ ]]; then
+    echo "Could not generate SLS admin API key." >&2
+    return 1
+  fi
+  printf 'ak_%s\n' "$random"
 }
 
 function extract_api_key_with_retry() {
@@ -295,7 +314,7 @@ function print_available_services() {
     echo -e "${SUCCESS}SRTLA Sender URL ZUM SENDEN (Beispiel): srtla://${p_public_ip}:${p_srtla_port}?streamid=livekey${NC}"
     echo -e "${SUCCESS}SRT Sender URL ZUM SENDEN (Beispiel): srt://${p_public_ip}:${p_srt_sender_port}?streamid=livekey${NC}"
     echo -e "${SUCCESS}SRT Player URL ZUM EMPFANGEN (Beispiel): srt://${p_public_ip}:${p_srt_player_port}?streamid=playkey${NC}"
-    echo -e "${SUCCESS}SRT/SRTLA Statistiken URL (Beispiel): http://${p_public_ip}:${p_sls_stats_port}/stats/playkey${NC}"
+    echo -e "${SUCCESS}SRT/SRTLA Statistiken URL (Beispiel; Stats-Key im SLSPanel): ${SLS_STATS_SCHEME:-http}://${p_public_ip}:${p_sls_stats_port}/stats?key=statskey${NC}"
     echo -e "${SUCCESS}RTMP Statistiken/API URL: http://${p_public_ip}:${p_rtmp_stats_port}/api/v1/health${NC}"
     echo -e "${SUCCESS}RTMP Sende-URL (Beispiel; Wiedergabe-URL im Panel): rtmp://${p_public_ip}:${p_rtmp_port}/live/DEIN_PUBLISH_KEY${NC}"
     if [[ -n "$p_rtmppanel_port" ]]; then
@@ -309,7 +328,7 @@ function print_available_services() {
     echo -e "${SUCCESS}SRTLA Sender URL TO SEND (Example): srtla://${p_public_ip}:${p_srtla_port}?streamid=livekey${NC}"
     echo -e "${SUCCESS}SRT Sender URL TO SEND (Example): srt://${p_public_ip}:${p_srt_sender_port}?streamid=livekey${NC}"
     echo -e "${SUCCESS}SRT Player URL TO RECEIVE (Example): srt://${p_public_ip}:${p_srt_player_port}?streamid=playkey${NC}"
-    echo -e "${SUCCESS}SRT/SRTLA Statistics URL (Example): http://${p_public_ip}:${p_sls_stats_port}/stats/playkey${NC}"
+    echo -e "${SUCCESS}SRT/SRTLA Statistics URL (Example; stats key from SLSPanel): ${SLS_STATS_SCHEME:-http}://${p_public_ip}:${p_sls_stats_port}/stats?key=statskey${NC}"
     echo -e "${SUCCESS}RTMP Stats/API URL: http://${p_public_ip}:${p_rtmp_stats_port}/api/v1/health${NC}"
     echo -e "${SUCCESS}RTMP publish URL (example; get playback URL from panel): rtmp://${p_public_ip}:${p_rtmp_port}/live/YOUR_PUBLISH_KEY${NC}"
     if [[ -n "$p_rtmppanel_port" ]]; then
@@ -438,6 +457,7 @@ function recreate_container() {
   local sls_username="" sls_password="" sls_old_username="" sls_old_password="" sls_login="false"
   local sls_username_present=0 sls_password_present=0
   local sls_stats_public="" sls_stats_scheme="http"
+  local sls_admin_key_value="" sls_admin_key_present=0
   local env_entry
   if [[ "$cname" == "slspanel" ]]; then
     while IFS= read -r env_entry; do
@@ -490,6 +510,12 @@ function recreate_container() {
         *) ;; # Keep unrelated container environment variables.
       esac
     fi
+    if [[ "$env_entry" == SLS_ADMIN_KEY=* ]]; then
+      # Keep the admin key out of argv; the Docker client reads it from its environment.
+      sls_admin_key_value="${env_entry#SLS_ADMIN_KEY=}"
+      sls_admin_key_present=1
+      continue
+    fi
     if [[ -n "$env_entry" && "$env_entry" != PATH=* && "$env_entry" != HOME=* ]]; then
       run_args+=(-e "$env_entry")
     fi
@@ -504,6 +530,9 @@ function recreate_container() {
     fi
     run_args+=(-e "SLS_STATS_PUBLIC_DOMAIN_IP=$sls_stats_public")
     run_args+=(-e "SLS_STATS_SCHEME=$sls_stats_scheme")
+  fi
+  if (( sls_admin_key_present )); then
+    run_args+=(-e SLS_ADMIN_KEY)
   fi
 
   if [[ "$cname" == "rtmppanel" ]]; then
@@ -591,7 +620,7 @@ function recreate_container() {
   fi
 
   # shellcheck disable=SC2086
-  if ! PASSWORD="$sls_password" docker run -d --name "$cname" $restart_flag "${run_args[@]}" "$image"; then
+  if ! PASSWORD="$sls_password" SLS_ADMIN_KEY="$sls_admin_key_value" docker run -d --name "$cname" $restart_flag "${run_args[@]}" "$image"; then
     [[ "$lang" == "de" ]] && echo -e "${ERROR}Container $cname konnte nicht gestartet werden.${NC}" >&2 || echo -e "${ERROR}Failed to start container $cname.${NC}" >&2
     return 1
   fi
@@ -1000,16 +1029,32 @@ if [[ "$mainaction" == "1" ]]; then
     sudo chmod -R 755 "$volume_data_path"
     docker_pull_fallback "alexanderwagnerdev/srtla-server:latest" "ghcr.io/alexanderwagnerdev/srtla-server:latest"
 
+    # sls-srtla creates its admin API key only for a database without API keys.
+    # Seed that key ourselves so it does not have to be read from the log.
+    srtla_key_args=()
+    sls_admin_key=""
+    if ! sudo test -e "${volume_data_path}/streams.db"; then
+      if [[ ! -s ".apikey" ]]; then
+        # Abort instead of saving an invalid key that later runs would reuse.
+        new_sls_admin_key=$(generate_sls_admin_key) || exit 1
+        write_private_value .apikey "$new_sls_admin_key" || exit 1
+      fi
+      sls_admin_key=$(cat .apikey)
+      srtla_key_args=(-e SLS_ADMIN_KEY)
+    fi
+
     if [[ "$use_wud_labels" =~ ^[JjYy] ]]; then
-      docker run -d --name srtla-server --restart unless-stopped \
+      SLS_ADMIN_KEY="$sls_admin_key" docker run -d --name srtla-server --restart unless-stopped \
         --label "wud.watch=true" \
         --label "wud.watch.digest=true" \
         --label "wud.tag.include=^latest$" \
+        "${srtla_key_args[@]}" \
         -v /var/lib/docker/volumes/srtla-server/_data:/var/lib/sls \
         -p "${srt_player_port}":4000/udp -p "${srt_sender_port}":4001/udp -p "${srtla_port}":5000/udp -p "${sls_stats_port}":8080/tcp \
         alexanderwagnerdev/srtla-server:latest
     else
-      docker run -d --name srtla-server --restart unless-stopped \
+      SLS_ADMIN_KEY="$sls_admin_key" docker run -d --name srtla-server --restart unless-stopped \
+        "${srtla_key_args[@]}" \
         -v /var/lib/docker/volumes/srtla-server/_data:/var/lib/sls \
         -p "${srt_player_port}":4000/udp -p "${srt_sender_port}":4001/udp -p "${srtla_port}":5000/udp -p "${sls_stats_port}":8080/tcp \
         alexanderwagnerdev/srtla-server:latest
@@ -1017,7 +1062,7 @@ if [[ "$mainaction" == "1" ]]; then
 
     health_check srtla-server
 
-    if [[ ! -f ".apikey" ]]; then
+    if [[ ! -s ".apikey" ]]; then
       if [[ "$lang" == "de" ]]; then
         echo -e "${INFO}Warte auf vollständiges Initialisieren des Containers...${NC}"
       else
