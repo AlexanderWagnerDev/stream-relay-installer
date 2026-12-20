@@ -173,7 +173,7 @@ class OpenRTMPTest(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('Could not generate SLS admin API key', result.stderr)
-        self.assertEqual('', result.stdout)
+        self.assertEqual(result.stdout, '')
 
     def test_srtla_update_keeps_admin_key_out_of_argv(self):
         key = 'ak_' + 'e' * 64
