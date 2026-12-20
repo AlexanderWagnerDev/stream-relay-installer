@@ -163,6 +163,30 @@ class OpenRTMPTest(unittest.TestCase):
         self.assertEqual((self.root / 'calls.sls_admin_key').read_text(), 'ak_' + 'd' * 40 + '\n')
         self.assertIn('SLS_API_KEY=ak_' + 'd' * 40, panel)
 
+    def test_sls_admin_key_generation_fails_without_random_output(self):
+        for name in ['openssl', 'python3', 'od']:
+            p = self.root / 'bin' / name
+            p.write_text('#!/bin/sh\nexit 0\n')
+            p.chmod(0o755)
+        script = self.helper_script('generate_sls_admin_key')
+        result = subprocess.run(['bash', str(script)], cwd=self.root, env=self.env,
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Could not generate SLS admin API key', result.stderr)
+        self.assertEqual('', result.stdout)
+
+    def test_srtla_update_keeps_admin_key_out_of_argv(self):
+        key = 'ak_' + 'e' * 64
+        self.env['MOCK_CONTAINERS'] = 'srtla-server'
+        self.env['MOCK_CONTAINER_ENV'] = 'SLS_ADMIN_KEY=' + key + '\nTZ=UTC'
+        calls = self.run_script([], self.helper_script(
+            'recreate_container srtla-server image fallback'))
+        run = next(a for a in calls if a[:4] == ['run', '-d', '--name', 'srtla-server'])
+        self.assertIn('SLS_ADMIN_KEY', run)
+        self.assertFalse(any(key in arg for arg in run))
+        self.assertIn('TZ=UTC', run)
+        self.assertEqual((self.root / 'calls.sls_admin_key').read_text(), key + '\n')
+
     def test_sls_install_does_not_seed_existing_database(self):
         calls = self.run_script(['2', '1', 'n', 'n', 'n', 'y', 'n', 'n',
                                  'n', 'y', 'y', 'y', 'admin', 'test-password', 'n'])
