@@ -15,11 +15,19 @@ jobs:
           SECRET_KEY: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
           PANEL_PASSWORD: validation-only-password
         run: docker compose config --quiet
-      - name: Check panel startup configuration from the matching upstream channel
+      - name: Find the latest panel release
+        id: panel
+        run: |
+          set -euo pipefail
+          tag=$(git ls-remote --tags --refs https://github.com/OpenRTMP/librtmp2-server-panel.git |
+            sed 's|.*refs/tags/||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1)
+          echo "Using panel $tag"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Check out the latest panel release
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: OpenRTMP/librtmp2-server-panel
-          ref: main
+          ref: ${{ steps.panel.outputs.tag }}
           path: .upstream
           persist-credentials: false
       - name: Test rendered deployment against upstream startup guards
