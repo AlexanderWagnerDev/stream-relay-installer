@@ -98,11 +98,38 @@ class OpenRTMPTest(unittest.TestCase):
                 self.assertIn('GUNICORN_WORKERS=1', panel)
                 self.assertIn('ALLOW_INSECURE_NO_LOGIN=' + ('0' if login else '1'), panel)
                 self.assertIn('REQUIRE_LOGIN=' + str(login), panel)
+                self.assertIn('SESSION_COOKIE_SECURE=False', panel)
                 self.assertEqual(panel[-1], 'alexanderwagnerdev/rtmppanel:latest')
                 self.assertEqual((self.root / '.rtmp_api_token').stat().st_mode & 0o777, 0o600)
                 secret = (self.root / '.rtmppanel_secret').read_text().strip()
                 self.assertEqual(len(secret), 64)
                 self.assertIn('SECRET_KEY=' + secret, panel)
+
+    def test_rtmppanel_rejects_short_password_then_accepts_long_value(self):
+        calls = self.run_script(['2', '1', 'n', 'n', 'n', 'y', 'n', 'n',
+                                 'y', 'n', 'n', 'y', 'y', 'admin', 'short-pass1', 'test-password'])
+        panel = next(a for a in calls if a[:4] == ['run', '-d', '--name', 'rtmppanel'])
+        self.assertIn('PASSWORD=test-password', panel)
+        self.assertIn('at least 12 characters', self.last_result.stderr)
+
+    def test_rtmppanel_update_sets_cookie_mode_only_when_unconfigured(self):
+        """Repair HTTP logins on update without weakening HTTPS setups."""
+        cases = {
+            '': ['SESSION_COOKIE_SECURE=False'],
+            'SESSION_COOKIE_SECURE=': ['SESSION_COOKIE_SECURE=', 'SESSION_COOKIE_SECURE=False'],
+            'TRUSTED_PROXY_COUNT=0': ['SESSION_COOKIE_SECURE=False'],
+            'SESSION_COOKIE_SECURE=True': ['SESSION_COOKIE_SECURE=True'],
+            'PANEL_PUBLIC_URL=https://panel.example.com': [],
+            'TRUSTED_PROXY_COUNT=1': [],
+        }
+        for existing, expected in cases.items():
+            with self.subTest(existing=existing):
+                (self.root / 'calls').unlink(missing_ok=True)
+                self.env['MOCK_CONTAINER_ENV'] = 'REQUIRE_LOGIN=True\n' + existing
+                calls = self.run_script([], self.helper_script(
+                    'recreate_container rtmppanel image fallback'))
+                panel = next(a for a in calls if a[:4] == ['run', '-d', '--name', 'rtmppanel'])
+                self.assertEqual([a for a in panel if a.startswith('SESSION_COOKIE_SECURE')], expected)
 
     def test_legacy_update_preserves_host_port_and_adds_database(self):
         functions = SCRIPT.read_text().split('echo "Wähle Sprache / Choose language:"')[0]
