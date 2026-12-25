@@ -547,6 +547,13 @@ function recreate_container() {
     if ! grep -q '^ALLOW_INSECURE_NO_LOGIN=' <<< "$panel_env" && grep -Eiq '^REQUIRE_LOGIN=(false|0|no|off)$' <<< "$panel_env"; then
       run_args+=(-e ALLOW_INSECURE_NO_LOGIN=1)
     fi
+    # Older installs lack a cookie setting, which breaks logins over plain HTTP.
+    # Keep any existing cookie, public URL or proxy configuration.
+    if [[ -n "${SESSION_COOKIE_SECURE:-}" ]]; then
+      run_args+=(-e "SESSION_COOKIE_SECURE=$SESSION_COOKIE_SECURE")
+    elif ! grep -Eq '^(SESSION_COOKIE_SECURE|PANEL_PUBLIC_URL|PANEL_ALLOW_INSECURE_HTTP)=.|^TRUSTED_PROXY_COUNT=0*[1-9]' <<< "$panel_env"; then
+      run_args+=(-e SESSION_COOKIE_SECURE=False)
+    fi
     run_args+=(-e LRTMP2_API_URL=http://rtmp-server:8080 -e GUNICORN_WORKERS=1)
   fi
   if [[ "$cname" == "rtmppanel" && -s .rtmp_api_token ]]; then
@@ -768,7 +775,7 @@ if [[ "$lang" == "de" ]]; then
   rtmppanel_install_prompt="RTMPPanel installieren und starten? (j/n): "
   rtmppanel_login_prompt="Login für RTMPPanel aktivieren? (j/n): "
   rtmppanel_username_prompt="Benutzername für RTMPPanel Admin: "
-  rtmppanel_password_prompt="Passwort für RTMPPanel Admin: "
+  rtmppanel_password_prompt="Passwort für RTMPPanel Admin (mindestens 12 Zeichen): "
   done_msg="Setup abgeschlossen."
   docker_install_msg="Docker Installation wird gestartet..."
   docker_skip_msg="Docker wird nicht installiert."
@@ -810,7 +817,7 @@ else
   rtmppanel_install_prompt="Install and start RTMPPanel? (y/n): "
   rtmppanel_login_prompt="Enable login for RTMPPanel? (y/n): "
   rtmppanel_username_prompt="Username for RTMPPanel admin: "
-  rtmppanel_password_prompt="Password for RTMPPanel admin: "
+  rtmppanel_password_prompt="Password for RTMPPanel admin (at least 12 characters): "
   done_msg="Setup completed."
   docker_install_msg="Starting Docker installation..."
   docker_skip_msg="Skipping Docker installation."
@@ -1264,8 +1271,22 @@ if [[ "$mainaction" == "1" ]]; then
     if [[ "$rtmppanel_enable_login" =~ ^[JjYy] ]]; then
       read -rp "$rtmppanel_username_prompt" rtmppanel_username
       rtmppanel_username=${rtmppanel_username:-admin}
-      read -rsp "$rtmppanel_password_prompt" rtmppanel_password
-      echo ""
+      # RTMPPanel refuses to start with fewer than 12 characters.
+      while true; do
+        if ! read -rsp "$rtmppanel_password_prompt" rtmppanel_password; then
+          echo "" >&2
+          exit 1
+        fi
+        echo ""
+        if (( ${#rtmppanel_password} >= 12 )); then
+          break
+        fi
+        if [[ "$lang" == "de" ]]; then
+          echo -e "${ERROR}Das RTMPPanel-Passwort muss mindestens 12 Zeichen lang sein.${NC}" >&2
+        else
+          echo -e "${ERROR}The RTMPPanel password must be at least 12 characters long.${NC}" >&2
+        fi
+      done
     else
       rtmppanel_username=""
       rtmppanel_password=""
@@ -1292,6 +1313,9 @@ if [[ "$mainaction" == "1" ]]; then
     if [[ ! "$rtmppanel_enable_login" =~ ^[JjYy] ]]; then
       rtmppanel_allow_no_login=1
     fi
+    # The panel is published over plain HTTP. Its default (Secure cookies) makes
+    # browsers drop the login cookie, so every login fails.
+    rtmppanel_cookie_secure="${SESSION_COOKIE_SECURE:-False}"
     rtmppanel_secret=$(get_or_create_rtmppanel_secret)
     TZ=$(grep -v '^$' /etc/timezone 2>/dev/null || timedatectl show --property=Timezone --value 2>/dev/null || echo UTC)
 
@@ -1308,6 +1332,7 @@ if [[ "$mainaction" == "1" ]]; then
           -e PASSWORD="${rtmppanel_password}" \
           -e SECRET_KEY="${rtmppanel_secret}" \
           -e ALLOW_INSECURE_NO_LOGIN="${rtmppanel_allow_no_login}" \
+          -e SESSION_COOKIE_SECURE="${rtmppanel_cookie_secure}" \
           -e GUNICORN_WORKERS=1 \
           -e LRTMP2_STATS_URL="${rtmp_stats_url}" \
           -e LRTMP2_API_URL="${rtmp_api_url}" \
@@ -1325,6 +1350,7 @@ if [[ "$mainaction" == "1" ]]; then
           -e PASSWORD="${rtmppanel_password}" \
           -e SECRET_KEY="${rtmppanel_secret}" \
           -e ALLOW_INSECURE_NO_LOGIN="${rtmppanel_allow_no_login}" \
+          -e SESSION_COOKIE_SECURE="${rtmppanel_cookie_secure}" \
           -e GUNICORN_WORKERS=1 \
           -e LRTMP2_STATS_URL="${rtmp_stats_url}" \
           -e LRTMP2_API_URL="${rtmp_api_url}" \
@@ -1345,6 +1371,7 @@ if [[ "$mainaction" == "1" ]]; then
           -e REQUIRE_LOGIN=False \
           -e SECRET_KEY="${rtmppanel_secret}" \
           -e ALLOW_INSECURE_NO_LOGIN="${rtmppanel_allow_no_login}" \
+          -e SESSION_COOKIE_SECURE="${rtmppanel_cookie_secure}" \
           -e GUNICORN_WORKERS=1 \
           -e LRTMP2_STATS_URL="${rtmp_stats_url}" \
           -e LRTMP2_API_URL="${rtmp_api_url}" \
@@ -1360,6 +1387,7 @@ if [[ "$mainaction" == "1" ]]; then
           -e REQUIRE_LOGIN=False \
           -e SECRET_KEY="${rtmppanel_secret}" \
           -e ALLOW_INSECURE_NO_LOGIN="${rtmppanel_allow_no_login}" \
+          -e SESSION_COOKIE_SECURE="${rtmppanel_cookie_secure}" \
           -e GUNICORN_WORKERS=1 \
           -e LRTMP2_STATS_URL="${rtmp_stats_url}" \
           -e LRTMP2_API_URL="${rtmp_api_url}" \

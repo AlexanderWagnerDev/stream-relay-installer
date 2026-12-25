@@ -6,7 +6,7 @@ Copy `.env.example` to `.env`, fill in the empty credentials, then run `docker c
 | --- | --- | --- |
 | `LRTMP2_API_TOKEN` | Shared server and panel API token; 32–256 ASCII letters/digits, `-` or `_` | required |
 | `SECRET_KEY` | Stable panel encryption/session secret; keep with panel database | required |
-| `PANEL_PASSWORD` | Admin password for both panels; nonempty and not `password` for SLSPanel login / Admin-Passwort | required |
+| `PANEL_PASSWORD` | Admin password for both panels; at least 12 characters (RTMPPanel) and not `password` (SLSPanel) / Admin-Passwort, mindestens 12 Zeichen | required |
 | `PANEL_USERNAME` | Panel admin username / Benutzername | admin |
 | `REQUIRE_LOGIN` | Panel authentication / Anmeldung | True |
 | `LRTMP2_DOMAIN` | Public domain/IP used in stream URLs / Öffentliche Domain/IP | localhost |
@@ -70,3 +70,7 @@ The panel's API URL stays internal (`http://rtmp-server:8080`). Set `LRTMP2_STAT
 The default `GUNICORN_WORKERS=1` works with `RATELIMIT_STORAGE_URI=memory://`. Multiple workers require a separately deployed shared session/rate-limit backend, for example Redis. To intentionally disable login, set both `REQUIRE_LOGIN=False` and `ALLOW_INSECURE_NO_LOGIN=1`; the default acknowledgement is 0.
 
 Die API bleibt im Docker-Netz. `LRTMP2_STATS_URL` erhält die im Browser erreichbare Backend-Adresse einschließlich eines eigenen Ports. Leer verwendet das Beispiel localhost und `RTMP_API_PORT`; für entfernte Zuschauer eine öffentliche Domain eintragen. Ein Worker funktioniert mit `memory://`; mehrere Worker benötigen einen gemeinsamen Session-/Rate-Limit-Backend. Zum bewussten Abschalten der Anmeldung zusätzlich `ALLOW_INSECURE_NO_LOGIN=1` setzen.
+
+The shell installer runs RTMPPanel over plain HTTP and therefore sets `SESSION_COOKIE_SECURE=False`; with secure cookies the browser drops the login cookie and every login fails. If the panel is only reachable through an HTTPS reverse proxy, run `SESSION_COOKIE_SECURE=True bash install.sh`. Updates (option 4) add the missing setting to older installations and keep existing cookie, public URL and proxy settings.
+
+Der Shell-Installer betreibt RTMPPanel über HTTP und setzt deshalb `SESSION_COOKIE_SECURE=False`; mit sicheren Cookies verwirft der Browser das Login-Cookie und jede Anmeldung schlägt fehl. Ist das Panel nur über einen HTTPS-Reverse-Proxy erreichbar, `SESSION_COOKIE_SECURE=True bash install.sh` verwenden. Updates (Option 4) ergänzen die fehlende Einstellung bei älteren Installationen und behalten vorhandene Cookie-, URL- und Proxy-Einstellungen bei.

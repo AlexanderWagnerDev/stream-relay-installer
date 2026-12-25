@@ -837,11 +837,11 @@ jobs:
           ${{ matrix.slspanel }}
           ${{ matrix.slspanel_login }}
           admin
-          password
+          ci-test-password
           ${{ matrix.yes }}
           ${{ matrix.yes }}
           admin
-          password
+          ci-test-password
           SCRIPT_EOF
 
       # -- Variant: all-with-update-no-docker ------
@@ -866,11 +866,11 @@ jobs:
           ${{ matrix.slspanel }}
           ${{ matrix.slspanel_login }}
           admin
-          password
+          ci-test-password
           ${{ matrix.yes }}
           ${{ matrix.yes }}
           admin
-          password
+          ci-test-password
           SCRIPT_EOF
 
       # -- Variant: all-with-docker-no-update ------
@@ -894,11 +894,11 @@ jobs:
           ${{ matrix.slspanel }}
           ${{ matrix.slspanel_login }}
           admin
-          password
+          ci-test-password
           ${{ matrix.yes }}
           ${{ matrix.yes }}
           admin
-          password
+          ci-test-password
           SCRIPT_EOF
 
       # -- Variant: all-with-docker-and-update -----
@@ -923,11 +923,11 @@ jobs:
           ${{ matrix.slspanel }}
           ${{ matrix.slspanel_login }}
           admin
-          password
+          ci-test-password
           ${{ matrix.yes }}
           ${{ matrix.yes }}
           admin
-          password
+          ci-test-password
           SCRIPT_EOF
 
       # -- Variant: rtmp-only ----------------------
@@ -1368,11 +1368,11 @@ jobs:
           ${{ matrix.yes }}
           ${{ matrix.yes }}
           admin
-          password
+          ci-test-password
           ${{ matrix.yes }}
           ${{ matrix.yes }}
           admin
-          password
+          ci-test-password
           SCRIPT_EOF
 
       - name: Wait for containers to be ready
