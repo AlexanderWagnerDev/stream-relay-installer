@@ -834,6 +834,8 @@ jobs:
           ${{ matrix.wud_labels }}
           ${{ matrix.rtmp }}
           ${{ matrix.srtla }}
+          ${{ matrix.no }}
+
           ${{ matrix.slspanel }}
           ${{ matrix.slspanel_login }}
           admin
@@ -863,6 +865,8 @@ jobs:
           ${{ matrix.wud_labels }}
           ${{ matrix.rtmp }}
           ${{ matrix.srtla }}
+          ${{ matrix.no }}
+
           ${{ matrix.slspanel }}
           ${{ matrix.slspanel_login }}
           admin
@@ -891,6 +895,8 @@ jobs:
           ${{ matrix.wud_labels }}
           ${{ matrix.rtmp }}
           ${{ matrix.srtla }}
+          ${{ matrix.no }}
+
           ${{ matrix.slspanel }}
           ${{ matrix.slspanel_login }}
           admin
@@ -920,6 +926,8 @@ jobs:
           ${{ matrix.wud_labels }}
           ${{ matrix.rtmp }}
           ${{ matrix.srtla }}
+          ${{ matrix.no }}
+
           ${{ matrix.slspanel }}
           ${{ matrix.slspanel_login }}
           admin
@@ -957,6 +965,8 @@ jobs:
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
+          image=$(sed -nE 's/^ *docker_pull_fallback "([^"]*srtla-server:[^"]*)".*/\1/p' install.sh)
+          docker run --rm "$image" --print-config > config.toml
           ./install.sh <<'SCRIPT_EOF'
           ${{ matrix.lang_input }}
           1
@@ -968,6 +978,8 @@ jobs:
           ${{ matrix.no }}
           ${{ matrix.no }}
           ${{ matrix.yes }}
+          ${{ matrix.yes }}
+          config.toml
           ${{ matrix.no }}
           ${{ matrix.no }}
           SCRIPT_EOF
@@ -1034,6 +1046,8 @@ jobs:
           ${{ matrix.yes }}
           ${{ matrix.yes }}
           ${{ matrix.no }}
+
+          ${{ matrix.no }}
           ${{ matrix.no }}
           SCRIPT_EOF
 
@@ -1054,6 +1068,8 @@ jobs:
           ${{ matrix.no }}
           ${{ matrix.yes }}
           ${{ matrix.yes }}
+          ${{ matrix.no }}
+
           ${{ matrix.yes }}
           ${{ matrix.no }}
           ${{ matrix.yes }}
@@ -1130,6 +1146,20 @@ jobs:
           curl --fail --retry 12 --retry-connrefused --retry-delay 2 http://127.0.0.1:8090/api/v1/health
           test -s .rtmp_api_token
           test "$(docker inspect rtmp-server --format '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}')" = rtmp-server-data
+
+      - name: Verify own configuration and compatibility survive an update
+        if: matrix.variant == 'srtla-only'
+        run: |
+          check() {
+            docker inspect srtla-server --format '{{range .Config.Env}}{{println .}}{{end}}' | grep -qx 'SLS_LEGACY_PUBLISHER_ALIASES=true'
+            test "$(docker inspect srtla-server --format '{{range .Mounts}}{{if eq .Destination "/etc/sls-srtla/config.toml"}}{{.Source}} {{.RW}}{{end}}{{end}}')" = "$PWD/config.toml false"
+            curl --fail --silent --show-error --retry 12 --retry-all-errors --retry-delay 2 -o /dev/null http://127.0.0.1:8789/healthz
+          }
+          check
+          before=$(docker inspect -f '{{.Id}}' srtla-server)
+          printf '%s\n' '${{ matrix.lang_input }}' 4 | ./install.sh
+          test "$(docker inspect -f '{{.Id}}' srtla-server)" != "$before"
+          check
 
       - name: Assert .apikey exists (SRTLA variants)
         if: |
@@ -1372,6 +1402,8 @@ jobs:
           ${{ matrix.yes }}
           ${{ matrix.yes }}
           ${{ matrix.yes }}
+          ${{ matrix.no }}
+
           ${{ matrix.yes }}
           ${{ matrix.yes }}
           admin
