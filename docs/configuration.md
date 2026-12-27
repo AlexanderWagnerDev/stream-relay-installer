@@ -57,6 +57,44 @@ The shell installer accepts `SLS_STATS_PUBLIC_DOMAIN_IP` and `SLS_STATS_SCHEME` 
 
 Der Shell-Installer akzeptiert Statistik-Einstellungen über seine Prozessumgebung. Updates migrieren alte `WEB_USERNAME`/`WEB_PASSWORD`-Werte zu `USERNAME`/`PASSWORD`; aktuelle Variablen haben Vorrang. Ungültige Anmeldedaten verhindern den Austausch des laufenden Containers.
 
+### Old publisher keys and your own sls-srtla configuration
+
+| Variable | Values | Meaning |
+| --- | --- | --- |
+| `SLS_LEGACY_PUBLISHER_ALIASES` | `true`, `false` | Keep accepting old publisher keys with a slash, such as `live/stream1` |
+| `SLS_LEGACY_STATS_MODE` | `disabled`, `legacy_sls_1_5`, `legacy_sls_1_0` | Serve the old `/stats/{id}` addresses; they need no key |
+
+Both are off by default and override the configuration file. Set them before the first start with an old SLS database, so the import keeps the old keys. If the database is already imported, add the old keys in SLSPanel.
+
+For all other settings, copy [`config.toml`](https://github.com/AlexanderWagnerDev/srtla-server-docker/blob/main/conf/config.toml), edit it and make it readable (`chmod 644 config.toml`). Keep the ports in it unchanged.
+
+- **Compose:** set the variables in `.env`. To use your own file, enable the prepared line in `docker-compose.yml`, then run `docker compose --profile srtla up -d`:
+
+```yaml
+    volumes:
+    - srtla-server-data:/var/lib/sls
+    - ./config.toml:/etc/sls-srtla/config.toml:ro
+```
+
+- **Shell installer:** a new installation asks for the old keys and for the path to your file. For an existing installation, pass the settings and choose option 4 (update):
+
+```bash
+SLS_LEGACY_PUBLISHER_ALIASES=true SLS_CONFIG_FILE=/path/to/config.toml bash install.sh
+```
+
+Leave out what you do not need. Later updates keep these settings. Invalid settings abort an update before the running container is stopped. After editing the file, run `docker restart srtla-server`.
+
+### Alte Publisher-Keys und eigene sls-srtla-Konfiguration
+
+`SLS_LEGACY_PUBLISHER_ALIASES=true` nimmt alte Publisher-Keys mit Schrägstrich wie `live/stream1` weiter an. `SLS_LEGACY_STATS_MODE` (`legacy_sls_1_5` oder `legacy_sls_1_0`) stellt die alten Adressen `/stats/{id}` bereit, die keinen Key brauchen. Beides ist standardmäßig aus und hat Vorrang vor der Konfigurationsdatei. Vor dem ersten Start mit einer alten SLS-Datenbank setzen, damit der Import die alten Keys übernimmt. Ist die Datenbank schon importiert, die alten Keys im SLSPanel anlegen.
+
+Für alles andere die [`config.toml`](https://github.com/AlexanderWagnerDev/srtla-server-docker/blob/main/conf/config.toml) kopieren, anpassen und lesbar machen (`chmod 644 config.toml`). Die Ports darin nicht ändern.
+
+- **Compose:** Die Variablen in `.env` setzen. Für eine eigene Datei die vorbereitete Zeile in der `docker-compose.yml` aktivieren (siehe oben) und `docker compose --profile srtla up -d` ausführen.
+- **Shell-Installer:** Eine Neuinstallation fragt nach den alten Keys und nach dem Pfad zur eigenen Datei. Bei einer bestehenden Installation den Befehl oben verwenden und Option 4 (Aktualisieren) wählen. Nicht benötigte Angaben weglassen.
+
+Spätere Updates behalten diese Einstellungen. Ungültige Einstellungen brechen ein Update ab, bevor der laufende Container gestoppt wird. Nach Änderungen an der Datei `docker restart srtla-server` ausführen.
+
 ## Installer networking / Installer-Netzwerk
 
 The shell installer creates the user-defined `openrtmp` network and connects RTMP server and panel to it. Panel API requests use `http://rtmp-server:8080`, independently of the public address and published host port. Browser stats links continue to use the public address. Container updates preserve all network memberships. RTMP services on host/none networks require explicit migration to the user-defined network before updating.

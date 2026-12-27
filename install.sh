@@ -7,6 +7,7 @@ GREEN="\033[0;32m"
 YELLOW="\033[1;33m"
 BLUE="\033[1;34m"
 NC="\033[0m"
+SLS_CONFIG_TARGET="/etc/sls-srtla/config.toml"
 HEADER="${YELLOW}"
 SUCCESS="${GREEN}"
 ERROR="${RED}"
@@ -157,6 +158,28 @@ function extract_api_key() {
   # legacy SLS image printed "Generated default admin API key: ...".
   apikey=$(docker logs srtla-server 2>&1 | sed -nE 's/.*([Gg]enerated admin API key|Generated default admin API key): ([A-Za-z0-9_]+).*/\2/p' | tail -1)
   echo "$apikey"
+}
+
+# Resolve a sls-srtla configuration file to a path Docker can bind-mount.
+function resolve_sls_config_file() {
+  local file="$1"
+  # The shell does not expand ~ in values typed at a prompt.
+  [[ "$file" == \~/* ]] && file="$HOME/${file:2}"
+  if [[ ! -f "$file" ]] || ! file=$(realpath -- "$file") || [[ "$file" == *:* ]]; then
+    [[ "$lang" == "de" ]] && echo -e "${ERROR}Config-Datei nicht gefunden oder Pfad enthält ':': $1${NC}" >&2 || echo -e "${ERROR}Configuration file not found or path contains ':': $1${NC}" >&2
+    return 1
+  fi
+  echo "$file"
+}
+
+# Let the image check its settings while an old container is still running.
+function check_sls_settings() {
+  local image="$1"
+  shift
+  if ! docker run --rm "$@" "$image" --print-config >/dev/null; then
+    [[ "$lang" == "de" ]] && echo -e "${ERROR}SRTLA-Server-Einstellungen ungültig oder Config-Datei nicht lesbar (chmod 644). Abbruch.${NC}" >&2 || echo -e "${ERROR}SRTLA server settings are invalid or the configuration file is not readable (chmod 644). Aborting.${NC}" >&2
+    return 1
+  fi
 }
 
 function generate_sls_admin_key() {
@@ -458,6 +481,11 @@ function recreate_container() {
   local sls_username_present=0 sls_password_present=0
   local sls_stats_public="" sls_stats_scheme="http"
   local sls_admin_key_value="" sls_admin_key_present=0
+  local -a sls_setting_args=()
+  local sls_config_file="" sls_override=""
+  if [[ "$cname" == "srtla-server" && -n "${SLS_CONFIG_FILE:-}" ]]; then
+    sls_config_file=$(resolve_sls_config_file "$SLS_CONFIG_FILE") || return 1
+  fi
   local env_entry
   if [[ "$cname" == "slspanel" ]]; then
     while IFS= read -r env_entry; do
@@ -507,6 +535,17 @@ function recreate_container() {
     if [[ "$cname" == "slspanel" ]]; then
       case "$env_entry" in
         USERNAME=*|PASSWORD=*|WEB_USERNAME=*|WEB_PASSWORD=*|SLS_STATS_PUBLIC_DOMAIN_IP=*|SLS_STATS_SCHEME=*) continue ;;
+        *) ;; # Keep unrelated container environment variables.
+      esac
+    fi
+    if [[ "$cname" == "srtla-server" ]]; then
+      case "$env_entry" in
+        SLS_LEGACY_PUBLISHER_ALIASES=*|SLS_LEGACY_STATS_MODE=*)
+          # Installer overrides win and are added below.
+          sls_override="${env_entry%%=*}"
+          [[ -n "${!sls_override:-}" ]] || sls_setting_args+=(-e "$env_entry")
+          continue
+          ;;
         *) ;; # Keep unrelated container environment variables.
       esac
     fi
@@ -597,6 +636,24 @@ function recreate_container() {
     sudo chown -R 3001:3001 "$volume_data_path" 2>/dev/null || true
     sudo chmod -R 755 "$volume_data_path" 2>/dev/null || true
     run_args+=(-v "${volume_data_path}:/var/lib/sls")
+    if [[ -n "${SLS_LEGACY_PUBLISHER_ALIASES:-}" ]]; then
+      sls_setting_args+=(-e "SLS_LEGACY_PUBLISHER_ALIASES=$SLS_LEGACY_PUBLISHER_ALIASES")
+    fi
+    if [[ -n "${SLS_LEGACY_STATS_MODE:-}" ]]; then
+      sls_setting_args+=(-e "SLS_LEGACY_STATS_MODE=$SLS_LEGACY_STATS_MODE")
+    fi
+    # Keep other mounts, above all an own configuration file.
+    while IFS= read -r vol_entry; do
+      [[ -n "$vol_entry" ]] || continue
+      [[ -n "$sls_config_file" && "$vol_entry" == *":$SLS_CONFIG_TARGET:"* ]] && continue
+      sls_setting_args+=(-v "$vol_entry")
+    done < <(docker inspect "$cname" --format \
+      '{{range .Mounts}}{{if ne .Destination "/var/lib/sls"}}{{.Source}}:{{.Destination}}:{{if .RW}}rw{{else}}ro{{end}}{{println}}{{end}}{{end}}' \
+      2>/dev/null)
+    if [[ -n "$sls_config_file" ]]; then
+      sls_setting_args+=(-v "$sls_config_file:$SLS_CONFIG_TARGET:ro")
+    fi
+    run_args+=("${sls_setting_args[@]}")
   else
     while IFS= read -r vol_entry; do
       [[ -n "$vol_entry" ]] && run_args+=(-v "$vol_entry")
@@ -616,6 +673,9 @@ function recreate_container() {
   # Download before removing the running container so a registry outage
   # leaves the existing service available.
   docker_pull_fallback "$image" "$fallback_image"
+  if (( ${#sls_setting_args[@]} > 0 )); then
+    check_sls_settings "$image" "${sls_setting_args[@]}" || return 1
+  fi
   docker stop "$cname" 2>/dev/null || true
   docker rm "$cname" 2>/dev/null || true
 
@@ -762,6 +822,8 @@ if [[ "$lang" == "de" ]]; then
   docker_prompt="Docker installieren? (j/n):"
   rtmp_prompt="RTMP-Server Docker Container installieren und starten? (j/n):"
   srtla_prompt="SRTLA-Server Docker Container installieren und starten? (j/n):"
+  sls_aliases_prompt="Alte Publisher-Keys mit / (z. B. live/stream1) weiter erlauben? (j/n):"
+  sls_config_prompt="Pfad zu eigener sls-srtla config.toml (leer = Standard):"
   wud_prompt="WUD Container (automatische Updates) installieren und starten? (j/n):"
   wud_labels_prompt="Sollen die Container (RTMP, SRTLA, SLSPanel, RTMPPanel) von WUD überwacht werden? (j/n):"
   ipv6_prompt="Docker IPv6 Unterstützung aktivieren? (j/n):"
@@ -804,6 +866,8 @@ else
   docker_prompt="Install Docker? (y/n):"
   rtmp_prompt="Install and start RTMP Server Docker container? (y/n):"
   srtla_prompt="Install and start SRTLA Server Docker container? (y/n):"
+  sls_aliases_prompt="Keep accepting old publisher keys with / (e.g. live/stream1)? (y/n):"
+  sls_config_prompt="Path to your own sls-srtla config.toml (empty = default):"
   wud_prompt="Install and start WUD container (automatic updates)? (y/n):"
   wud_labels_prompt="Should the containers (RTMP, SRTLA, SLSPanel, RTMPPanel) be monitored by WUD? (y/n):"
   ipv6_prompt="Enable Docker IPv6 support? (y/n):"
@@ -1027,6 +1091,29 @@ if [[ "$mainaction" == "1" ]]; then
   read -rp "$srtla_prompt " install_srtla
   install_srtla=${install_srtla:-n}
   if [[ "$install_srtla" =~ ^[JjYy] ]]; then
+    read -rp "$sls_aliases_prompt " sls_aliases_choice
+    if [[ "$sls_aliases_choice" =~ ^[JjYy] ]]; then
+      SLS_LEGACY_PUBLISHER_ALIASES=true
+    fi
+    while true; do
+      read -rp "$sls_config_prompt " sls_config_choice
+      [[ -n "$sls_config_choice" ]] || break
+      sls_config_choice=$(resolve_sls_config_file "$sls_config_choice") && break
+    done
+    if [[ -z "$sls_config_choice" && -n "${SLS_CONFIG_FILE:-}" ]]; then
+      sls_config_choice=$(resolve_sls_config_file "$SLS_CONFIG_FILE") || exit 1
+    fi
+    srtla_setting_args=()
+    if [[ -n "${SLS_LEGACY_PUBLISHER_ALIASES:-}" ]]; then
+      srtla_setting_args+=(-e "SLS_LEGACY_PUBLISHER_ALIASES=$SLS_LEGACY_PUBLISHER_ALIASES")
+    fi
+    if [[ -n "${SLS_LEGACY_STATS_MODE:-}" ]]; then
+      srtla_setting_args+=(-e "SLS_LEGACY_STATS_MODE=$SLS_LEGACY_STATS_MODE")
+    fi
+    if [[ -n "$sls_config_choice" ]]; then
+      srtla_setting_args+=(-v "$sls_config_choice:$SLS_CONFIG_TARGET:ro")
+    fi
+
     echo -e "$srtla_install_msg"
     if ! docker volume inspect srtla-server >/dev/null 2>&1; then
       docker volume create srtla-server
@@ -1049,19 +1136,23 @@ if [[ "$mainaction" == "1" ]]; then
       sls_admin_key=$(cat .apikey)
       srtla_key_args=(-e SLS_ADMIN_KEY)
     fi
+    if (( ${#srtla_setting_args[@]} > 0 )); then
+      SLS_ADMIN_KEY="$sls_admin_key" check_sls_settings "alexanderwagnerdev/srtla-server:own" \
+        "${srtla_key_args[@]}" "${srtla_setting_args[@]}" || exit 1
+    fi
 
     if [[ "$use_wud_labels" =~ ^[JjYy] ]]; then
       SLS_ADMIN_KEY="$sls_admin_key" docker run -d --name srtla-server --restart unless-stopped \
         --label "wud.watch=true" \
         --label "wud.watch.digest=true" \
         --label "wud.tag.include=^own$" \
-        "${srtla_key_args[@]}" \
+        "${srtla_key_args[@]}" "${srtla_setting_args[@]}" \
         -v /var/lib/docker/volumes/srtla-server/_data:/var/lib/sls \
         -p "${srt_player_port}":4000/udp -p "${srt_sender_port}":4001/udp -p "${srtla_port}":5000/udp -p "${sls_stats_port}":8080/tcp \
         alexanderwagnerdev/srtla-server:own
     else
       SLS_ADMIN_KEY="$sls_admin_key" docker run -d --name srtla-server --restart unless-stopped \
-        "${srtla_key_args[@]}" \
+        "${srtla_key_args[@]}" "${srtla_setting_args[@]}" \
         -v /var/lib/docker/volumes/srtla-server/_data:/var/lib/sls \
         -p "${srt_player_port}":4000/udp -p "${srt_sender_port}":4001/udp -p "${srtla_port}":5000/udp -p "${sls_stats_port}":8080/tcp \
         alexanderwagnerdev/srtla-server:own
