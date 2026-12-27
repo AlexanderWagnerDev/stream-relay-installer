@@ -64,8 +64,13 @@ services:
     environment:
       # Admin API key created on the first start of an empty database (24+ characters).
       SLS_ADMIN_KEY: ${SLS_ADMIN_KEY:-}
+      # Compatibility with old SLS/OpenIRL publisher keys and stats addresses.
+      SLS_LEGACY_PUBLISHER_ALIASES: ${SLS_LEGACY_PUBLISHER_ALIASES:-}
+      SLS_LEGACY_STATS_MODE: ${SLS_LEGACY_STATS_MODE:-}
     volumes:
     - srtla-server-data:/var/lib/sls
+    # Optional own configuration, see docs/configuration.md.
+    # - ./config.toml:/etc/sls-srtla/config.toml:ro
     healthcheck:
       test:
       - CMD

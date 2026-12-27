@@ -68,6 +68,14 @@ class DeploymentTest(unittest.TestCase):
         self.assertEqual(settings['SLS_STATS_SCHEME'], 'https')
         self.assertEqual(services['slspanel']['image'].split(':')[-1], 'beta')
 
+    def test_srtla_compatibility_settings(self):
+        settings = self.render()['srtla-server']['environment']
+        self.assertEqual(settings['SLS_LEGACY_PUBLISHER_ALIASES'], '')
+        settings = self.render(SLS_LEGACY_PUBLISHER_ALIASES='true',
+                               SLS_LEGACY_STATS_MODE='legacy_sls_1_5')['srtla-server']['environment']
+        self.assertEqual(settings['SLS_LEGACY_PUBLISHER_ALIASES'], 'true')
+        self.assertEqual(settings['SLS_LEGACY_STATS_MODE'], 'legacy_sls_1_5')
+
     def test_no_login_requires_explicit_acknowledgement(self):
         denied = self.validate_upstream(self.render(REQUIRE_LOGIN='False')['rtmppanel']['environment'])
         self.assertNotEqual(denied.returncode, 0)
