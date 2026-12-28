@@ -643,13 +643,21 @@ function recreate_container() {
       sls_setting_args+=(-e "SLS_LEGACY_STATS_MODE=$SLS_LEGACY_STATS_MODE")
     fi
     # Keep other mounts, above all an own configuration file.
+    local sls_mounts
+    if ! sls_mounts=$(docker inspect "$cname" --format \
+      '{{range .Mounts}}{{if ne .Destination "/var/lib/sls"}}{{if eq .Type "tmpfs"}}tmpfs={{.Destination}}{{else}}{{.Source}}:{{.Destination}}:{{if .RW}}rw{{else}}ro{{end}}{{end}}{{println}}{{end}}{{end}}'); then
+      [[ "$lang" == "de" ]] && echo -e "${ERROR}Mounts von $cname konnten nicht gelesen werden. Der Container bleibt unverändert.${NC}" >&2 || echo -e "${ERROR}Could not read the mounts of $cname. The container is left unchanged.${NC}" >&2
+      return 1
+    fi
     while IFS= read -r vol_entry; do
       [[ -n "$vol_entry" ]] || continue
       [[ -n "$sls_config_file" && "$vol_entry" == *":$SLS_CONFIG_TARGET:"* ]] && continue
-      sls_setting_args+=(-v "$vol_entry")
-    done < <(docker inspect "$cname" --format \
-      '{{range .Mounts}}{{if ne .Destination "/var/lib/sls"}}{{.Source}}:{{.Destination}}:{{if .RW}}rw{{else}}ro{{end}}{{println}}{{end}}{{end}}' \
-      2>/dev/null)
+      if [[ "$vol_entry" == tmpfs=* ]]; then
+        sls_setting_args+=(--mount "type=tmpfs,destination=${vol_entry#tmpfs=}")
+      else
+        sls_setting_args+=(-v "$vol_entry")
+      fi
+    done <<< "$sls_mounts"
     if [[ -n "$sls_config_file" ]]; then
       sls_setting_args+=(-v "$sls_config_file:$SLS_CONFIG_TARGET:ro")
     fi
