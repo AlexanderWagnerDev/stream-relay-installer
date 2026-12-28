@@ -7,6 +7,7 @@ GREEN="\033[0;32m"
 YELLOW="\033[1;33m"
 BLUE="\033[1;34m"
 NC="\033[0m"
+SLS_CONFIG_TARGET="/etc/sls-srtla/config.toml"
 HEADER="${YELLOW}"
 SUCCESS="${GREEN}"
 ERROR="${RED}"
@@ -157,6 +158,53 @@ function extract_api_key() {
   # legacy SLS image printed "Generated default admin API key: ...".
   apikey=$(docker logs srtla-server 2>&1 | sed -nE 's/.*([Gg]enerated admin API key|Generated default admin API key): ([A-Za-z0-9_]+).*/\2/p' | tail -1)
   echo "$apikey"
+}
+
+# Resolve a sls-srtla configuration file to a path Docker can bind-mount.
+function resolve_sls_config_file() {
+  local file="$1"
+  # The shell does not expand ~ in values typed at a prompt.
+  [[ "$file" == \~/* ]] && file="$HOME/${file:2}"
+  if [[ ! -f "$file" ]] || ! file=$(realpath -- "$file") || [[ "$file" == *:* ]]; then
+    [[ "$lang" == "de" ]] && echo -e "${ERROR}Config-Datei nicht gefunden oder Pfad enthält ':': $1${NC}" >&2 || echo -e "${ERROR}Configuration file not found or path contains ':': $1${NC}" >&2
+    return 1
+  fi
+  echo "$file"
+}
+
+# Let the image check its settings while an old container is still running.
+# Prints the resulting configuration.
+function check_sls_settings() {
+  local image="$1"
+  shift
+  if ! docker run --rm "$@" "$image" --print-config; then
+    [[ "$lang" == "de" ]] && echo -e "${ERROR}SRTLA-Server-Einstellungen ungültig oder Config-Datei nicht lesbar (chmod 644). Abbruch.${NC}" >&2 || echo -e "${ERROR}SRTLA server settings are invalid or the configuration file is not readable (chmod 644). Aborting.${NC}" >&2
+    return 1
+  fi
+}
+
+# Reduce the server arguments to what the settings check needs: environment
+# settings and the read-only configuration mount. Sets SLS_CHECK_ARGS.
+function build_sls_check_args() {
+  local config_path entry target
+  config_path=$(sed -n 's/^SLS_CONFIG=//p' <<< "$1" | tail -1)
+  config_path="${config_path:-$SLS_CONFIG_TARGET}"
+  shift
+  SLS_CHECK_ARGS=()
+  while (( $# > 1 )); do
+    case "$1" in
+      -e) SLS_CHECK_ARGS+=(-e "$2") ;;
+      -v)
+        entry="${2%:*}"
+        target="${entry##*:}"
+        if [[ "$config_path" == "$target" || "$config_path" == "$target"/* ]]; then
+          SLS_CHECK_ARGS+=(-e "SLS_CONFIG=$config_path" -v "$entry:ro")
+        fi
+        ;;
+      *) ;; # Other mounts are not needed to check the settings.
+    esac
+    shift 2
+  done
 }
 
 function generate_sls_admin_key() {
@@ -396,12 +444,51 @@ function start_services() {
   done
 }
 
+function container_exists() {
+  local cname="$1"
+  docker ps -a --format '{{.Names}}' | grep -qx -- "$cname"
+}
+
+# An interrupted update leaves the replaced container as NAME-previous and an
+# unused new one as NAME-update.
+function recover_interrupted_update() {
+  local cname="$1"
+  if container_exists "$cname-update"; then
+    docker rm -f "$cname-update" >/dev/null || return 1
+  fi
+  if container_exists "$cname-previous"; then
+    if container_exists "$cname" &&
+      [[ "$(docker inspect "$cname" --format '{{.State.Status}}' 2>/dev/null)" == "running" ]]; then
+      docker rm -f "$cname-previous" >/dev/null || return 1
+    else
+      # The update stopped this container, so start it again: the next update
+      # could fail before it replaces it. A failed start must not block that update.
+      restore_previous_container "$cname" true || container_exists "$cname" || return 1
+    fi
+  fi
+}
+
+function restore_previous_container() {
+  local cname="$1"
+  local was_running="$2"
+  if container_exists "$cname-previous"; then
+    docker rm -f "$cname" >/dev/null 2>&1 || true
+    docker rename "$cname-previous" "$cname" || return 1
+  fi
+  if [[ "$was_running" == "true" ]]; then
+    docker start "$cname" >/dev/null || return 1
+  fi
+  [[ "$lang" == "de" ]] && echo -e "${INFO}Vorheriger Container $cname wurde wiederhergestellt.${NC}" >&2 || echo -e "${INFO}Restored the previous container $cname.${NC}" >&2
+}
+
 function recreate_container() {
   local cname="$1"
   local image="$2"
   local fallback_image="$3"
 
-  if ! docker ps -a --format '{{.Names}}' | grep -q "^$cname$"; then
+  recover_interrupted_update "$cname" || return 1
+
+  if ! container_exists "$cname"; then
     [[ "$lang" == "de" ]] && echo -e "${INFO}Container $cname existiert nicht, überspringe...${NC}" || echo -e "${INFO}Container $cname does not exist, skipping...${NC}"
     return 0
   fi
@@ -458,6 +545,13 @@ function recreate_container() {
   local sls_username_present=0 sls_password_present=0
   local sls_stats_public="" sls_stats_scheme="http"
   local sls_admin_key_value="" sls_admin_key_present=0
+  local -a sls_setting_args=()
+  local sls_config_file="" sls_override=""
+  if [[ "$cname" == "srtla-server" && -n "${SLS_CONFIG_FILE:-}" ]]; then
+    sls_config_file=$(resolve_sls_config_file "$SLS_CONFIG_FILE") || return 1
+    # The new file replaces the active one, also if that uses another path.
+    existing_env=$(sed '/^SLS_CONFIG=/d' <<< "$existing_env")$'\n'"SLS_CONFIG=$SLS_CONFIG_TARGET"
+  fi
   local env_entry
   if [[ "$cname" == "slspanel" ]]; then
     while IFS= read -r env_entry; do
@@ -507,6 +601,17 @@ function recreate_container() {
     if [[ "$cname" == "slspanel" ]]; then
       case "$env_entry" in
         USERNAME=*|PASSWORD=*|WEB_USERNAME=*|WEB_PASSWORD=*|SLS_STATS_PUBLIC_DOMAIN_IP=*|SLS_STATS_SCHEME=*) continue ;;
+        *) ;; # Keep unrelated container environment variables.
+      esac
+    fi
+    if [[ "$cname" == "srtla-server" ]]; then
+      case "$env_entry" in
+        SLS_LEGACY_PUBLISHER_ALIASES=*|SLS_LEGACY_STATS_MODE=*)
+          # Installer overrides win and are added below.
+          sls_override="${env_entry%%=*}"
+          [[ -n "${!sls_override:-}" ]] || sls_setting_args+=(-e "$env_entry")
+          continue
+          ;;
         *) ;; # Keep unrelated container environment variables.
       esac
     fi
@@ -597,6 +702,32 @@ function recreate_container() {
     sudo chown -R 3001:3001 "$volume_data_path" 2>/dev/null || true
     sudo chmod -R 755 "$volume_data_path" 2>/dev/null || true
     run_args+=(-v "${volume_data_path}:/var/lib/sls")
+    if [[ -n "${SLS_LEGACY_PUBLISHER_ALIASES:-}" ]]; then
+      sls_setting_args+=(-e "SLS_LEGACY_PUBLISHER_ALIASES=$SLS_LEGACY_PUBLISHER_ALIASES")
+    fi
+    if [[ -n "${SLS_LEGACY_STATS_MODE:-}" ]]; then
+      sls_setting_args+=(-e "SLS_LEGACY_STATS_MODE=$SLS_LEGACY_STATS_MODE")
+    fi
+    # Keep other mounts, above all an own configuration file.
+    local sls_mounts
+    if ! sls_mounts=$(docker inspect "$cname" --format \
+      '{{range .Mounts}}{{if ne .Destination "/var/lib/sls"}}{{if eq .Type "tmpfs"}}tmpfs={{.Destination}}{{else}}{{.Source}}:{{.Destination}}:{{if .RW}}rw{{else}}ro{{end}}{{end}}{{println}}{{end}}{{end}}'); then
+      [[ "$lang" == "de" ]] && echo -e "${ERROR}Mounts von $cname konnten nicht gelesen werden. Der Container bleibt unverändert.${NC}" >&2 || echo -e "${ERROR}Could not read the mounts of $cname. The container is left unchanged.${NC}" >&2
+      return 1
+    fi
+    while IFS= read -r vol_entry; do
+      [[ -n "$vol_entry" ]] || continue
+      [[ -n "$sls_config_file" && "$vol_entry" == *":$SLS_CONFIG_TARGET:"* ]] && continue
+      if [[ "$vol_entry" == tmpfs=* ]]; then
+        sls_setting_args+=(--mount "type=tmpfs,destination=${vol_entry#tmpfs=}")
+      else
+        sls_setting_args+=(-v "$vol_entry")
+      fi
+    done <<< "$sls_mounts"
+    if [[ -n "$sls_config_file" ]]; then
+      sls_setting_args+=(-v "$sls_config_file:$SLS_CONFIG_TARGET:ro")
+    fi
+    run_args+=("${sls_setting_args[@]}")
   else
     while IFS= read -r vol_entry; do
       [[ -n "$vol_entry" ]] && run_args+=(-v "$vol_entry")
@@ -616,8 +747,6 @@ function recreate_container() {
   # Download before removing the running container so a registry outage
   # leaves the existing service available.
   docker_pull_fallback "$image" "$fallback_image"
-  docker stop "$cname" 2>/dev/null || true
-  docker rm "$cname" 2>/dev/null || true
 
   local restart_flag=""
   if [[ "$restart_policy" == "unless-stopped" ]]; then
@@ -626,15 +755,56 @@ function recreate_container() {
     restart_flag="--restart always"
   fi
 
+  # Complete the new container first; the old one keeps running until then.
   # shellcheck disable=SC2086
-  if ! PASSWORD="$sls_password" SLS_ADMIN_KEY="$sls_admin_key_value" docker run -d --name "$cname" $restart_flag "${run_args[@]}" "$image"; then
+  if ! PASSWORD="$sls_password" SLS_ADMIN_KEY="$sls_admin_key_value" docker create --name "$cname-update" $restart_flag "${run_args[@]}" "$image" >/dev/null; then
+    docker rm -f "$cname-update" >/dev/null 2>&1 || true
+    [[ "$lang" == "de" ]] && echo -e "${ERROR}Container $cname konnte nicht erstellt werden.${NC}" >&2 || echo -e "${ERROR}Failed to create container $cname.${NC}" >&2
+    return 1
+  fi
+  for network in "${networks[@]:1}"; do
+    if ! docker network connect "$network" "$cname-update"; then
+      docker rm -f "$cname-update" >/dev/null 2>&1 || true
+      return 1
+    fi
+  done
+
+  local sls_checked_image="" sls_checked_config=""
+  if (( ${#sls_setting_args[@]} > 0 )); then
+    build_sls_check_args "$existing_env" "${sls_setting_args[@]}"
+    # The image rejects an admin key together with database.admin_key_file.
+    if (( sls_admin_key_present )); then SLS_CHECK_ARGS+=(-e SLS_ADMIN_KEY); fi
+    # Check exactly the image that the new container uses.
+    if ! sls_checked_image=$(docker inspect "$cname-update" --format '{{.Image}}') ||
+      ! sls_checked_config=$(SLS_ADMIN_KEY="$sls_admin_key_value" check_sls_settings "$sls_checked_image" "${SLS_CHECK_ARGS[@]}"); then
+      docker rm -f "$cname-update" >/dev/null 2>&1 || true
+      return 1
+    fi
+  fi
+
+  local was_running
+  was_running=$(docker inspect "$cname" --format '{{.State.Running}}' 2>/dev/null || echo "false")
+  docker stop "$cname" >/dev/null 2>&1 || true
+  if ! docker rename "$cname" "$cname-previous" ||
+    ! docker rename "$cname-update" "$cname" ||
+    ! docker start "$cname" >/dev/null; then
     [[ "$lang" == "de" ]] && echo -e "${ERROR}Container $cname konnte nicht gestartet werden.${NC}" >&2 || echo -e "${ERROR}Failed to start container $cname.${NC}" >&2
+    restore_previous_container "$cname" "$was_running" || true
+    docker rm -f "$cname-update" >/dev/null 2>&1 || true
     return 1
   fi
 
-  for network in "${networks[@]:1}"; do
-    docker network connect "$network" "$cname" || return 1
-  done
+  # The configuration file could have been edited since the check.
+  if [[ -n "$sls_checked_image" ]]; then
+    local sls_started_config
+    if ! sls_started_config=$(SLS_ADMIN_KEY="$sls_admin_key_value" check_sls_settings "$sls_checked_image" "${SLS_CHECK_ARGS[@]}") ||
+      [[ "$sls_started_config" != "$sls_checked_config" ]]; then
+      [[ "$lang" == "de" ]] && echo -e "${ERROR}Die Config-Datei wurde während des Updates geändert. Bitte das Update erneut starten.${NC}" >&2 || echo -e "${ERROR}The configuration file changed during the update. Please run the update again.${NC}" >&2
+      restore_previous_container "$cname" "$was_running" || true
+      return 1
+    fi
+  fi
+  docker rm "$cname-previous" >/dev/null || return 1
 
   [[ "$lang" == "de" ]] && echo -e "${SUCCESS}Container $cname wurde neu erstellt.${NC}" || echo -e "${SUCCESS}Container $cname has been recreated.${NC}"
 
@@ -694,7 +864,14 @@ function update_services() {
 }
 
 function uninstall_services() {
+  local leftover
   for cname in rtmp-server srtla-server slspanel rtmppanel wud; do
+    # Leftovers of an interrupted update.
+    for leftover in "$cname-update" "$cname-previous"; do
+      if container_exists "$leftover"; then
+        docker rm -f "$leftover" || true
+      fi
+    done
     if docker ps -a --format '{{.Names}}' | grep -q "^$cname$"; then
       docker rm -f "$cname" || true
       [[ "$lang" == "de" ]] && echo -e "${INFO}Container $cname entfernt.${NC}" || echo -e "${INFO}Removed container $cname.${NC}"
@@ -762,6 +939,8 @@ if [[ "$lang" == "de" ]]; then
   docker_prompt="Docker installieren? (j/n):"
   rtmp_prompt="RTMP-Server Docker Container installieren und starten? (j/n):"
   srtla_prompt="SRTLA-Server Docker Container installieren und starten? (j/n):"
+  sls_aliases_prompt="Alte Publisher-Keys mit / (z. B. live/stream1) weiter erlauben? (j/n):"
+  sls_config_prompt="Pfad zu eigener sls-srtla config.toml (leer = Standard):"
   wud_prompt="WUD Container (automatische Updates) installieren und starten? (j/n):"
   wud_labels_prompt="Sollen die Container (RTMP, SRTLA, SLSPanel, RTMPPanel) von WUD überwacht werden? (j/n):"
   ipv6_prompt="Docker IPv6 Unterstützung aktivieren? (j/n):"
@@ -804,6 +983,8 @@ else
   docker_prompt="Install Docker? (y/n):"
   rtmp_prompt="Install and start RTMP Server Docker container? (y/n):"
   srtla_prompt="Install and start SRTLA Server Docker container? (y/n):"
+  sls_aliases_prompt="Keep accepting old publisher keys with / (e.g. live/stream1)? (y/n):"
+  sls_config_prompt="Path to your own sls-srtla config.toml (empty = default):"
   wud_prompt="Install and start WUD container (automatic updates)? (y/n):"
   wud_labels_prompt="Should the containers (RTMP, SRTLA, SLSPanel, RTMPPanel) be monitored by WUD? (y/n):"
   ipv6_prompt="Enable Docker IPv6 support? (y/n):"
@@ -1027,6 +1208,29 @@ if [[ "$mainaction" == "1" ]]; then
   read -rp "$srtla_prompt " install_srtla
   install_srtla=${install_srtla:-n}
   if [[ "$install_srtla" =~ ^[JjYy] ]]; then
+    read -rp "$sls_aliases_prompt " sls_aliases_choice
+    if [[ "$sls_aliases_choice" =~ ^[JjYy] ]]; then
+      SLS_LEGACY_PUBLISHER_ALIASES=true
+    fi
+    while true; do
+      read -rp "$sls_config_prompt " sls_config_choice
+      [[ -n "$sls_config_choice" ]] || break
+      sls_config_choice=$(resolve_sls_config_file "$sls_config_choice") && break
+    done
+    if [[ -z "$sls_config_choice" && -n "${SLS_CONFIG_FILE:-}" ]]; then
+      sls_config_choice=$(resolve_sls_config_file "$SLS_CONFIG_FILE") || exit 1
+    fi
+    srtla_setting_args=()
+    if [[ -n "${SLS_LEGACY_PUBLISHER_ALIASES:-}" ]]; then
+      srtla_setting_args+=(-e "SLS_LEGACY_PUBLISHER_ALIASES=$SLS_LEGACY_PUBLISHER_ALIASES")
+    fi
+    if [[ -n "${SLS_LEGACY_STATS_MODE:-}" ]]; then
+      srtla_setting_args+=(-e "SLS_LEGACY_STATS_MODE=$SLS_LEGACY_STATS_MODE")
+    fi
+    if [[ -n "$sls_config_choice" ]]; then
+      srtla_setting_args+=(-v "$sls_config_choice:$SLS_CONFIG_TARGET:ro")
+    fi
+
     echo -e "$srtla_install_msg"
     if ! docker volume inspect srtla-server >/dev/null 2>&1; then
       docker volume create srtla-server
@@ -1049,19 +1253,23 @@ if [[ "$mainaction" == "1" ]]; then
       sls_admin_key=$(cat .apikey)
       srtla_key_args=(-e SLS_ADMIN_KEY)
     fi
+    if (( ${#srtla_setting_args[@]} > 0 )); then
+      SLS_ADMIN_KEY="$sls_admin_key" check_sls_settings "alexanderwagnerdev/srtla-server:latest" \
+        "${srtla_key_args[@]}" "${srtla_setting_args[@]}" >/dev/null || exit 1
+    fi
 
     if [[ "$use_wud_labels" =~ ^[JjYy] ]]; then
       SLS_ADMIN_KEY="$sls_admin_key" docker run -d --name srtla-server --restart unless-stopped \
         --label "wud.watch=true" \
         --label "wud.watch.digest=true" \
         --label "wud.tag.include=^latest$" \
-        "${srtla_key_args[@]}" \
+        "${srtla_key_args[@]}" "${srtla_setting_args[@]}" \
         -v /var/lib/docker/volumes/srtla-server/_data:/var/lib/sls \
         -p "${srt_player_port}":4000/udp -p "${srt_sender_port}":4001/udp -p "${srtla_port}":5000/udp -p "${sls_stats_port}":8080/tcp \
         alexanderwagnerdev/srtla-server:latest
     else
       SLS_ADMIN_KEY="$sls_admin_key" docker run -d --name srtla-server --restart unless-stopped \
-        "${srtla_key_args[@]}" \
+        "${srtla_key_args[@]}" "${srtla_setting_args[@]}" \
         -v /var/lib/docker/volumes/srtla-server/_data:/var/lib/sls \
         -p "${srt_player_port}":4000/udp -p "${srt_sender_port}":4001/udp -p "${srtla_port}":5000/udp -p "${sls_stats_port}":8080/tcp \
         alexanderwagnerdev/srtla-server:latest
