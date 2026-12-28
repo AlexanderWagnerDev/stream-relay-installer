@@ -811,6 +811,15 @@ jobs:
      # - name: Patch set -e for CI pipefail compatibility
      #   run: sed -i 's/^set -e$/set -eo pipefail/' install.sh
 
+      # The runner image's PHP-FPM service breaks when dist-upgrade restarts D-Bus.
+      - name: Remove preinstalled PHP-FPM
+        if: matrix.sys_update == matrix.yes
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          mapfile -t fpm < <(dpkg-query -W -f '${Package}\n' 'php*-fpm' 2>/dev/null || true)
+          if (( ${#fpm[@]} > 0 )); then sudo apt-get purge -y "${fpm[@]}"; fi
+
       - name: Ensure Docker is available
         run: |
           sudo systemctl start docker 2>/dev/null || true
