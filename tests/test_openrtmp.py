@@ -43,6 +43,7 @@ elif a[0] == 'inspect':
     elif 'State.Running' in fmt: print('true')
     elif 'Health.Status' in fmt: print('healthy')
     elif 'NetworkSettings.Networks' in fmt: print(os.environ.get('MOCK_NETWORKS', 'bridge'))
+    elif '.Mounts' in fmt and os.environ.get('FAIL_MOUNTS'): sys.exit(1)
     elif '.Mounts' in fmt: print(os.environ.get('MOCK_MOUNTS', ''))
     elif 'Config.Env' in fmt: print(os.environ.get('MOCK_CONTAINER_ENV', ''))
 elif a[0] == 'ps':
@@ -442,17 +443,18 @@ class OpenRTMPTest(unittest.TestCase):
         (self.root / 'new.toml').write_text('')
         self.env['MOCK_CONTAINERS'] = 'srtla-server'
         self.env['MOCK_CONTAINER_ENV'] = 'SLS_LEGACY_PUBLISHER_ALIASES=true'
-        self.env['MOCK_MOUNTS'] = '/srv/old.toml:/etc/sls-srtla/config.toml:ro\n/srv/extra:/extra:rw'
+        self.env['MOCK_MOUNTS'] = '/srv/old.toml:/etc/sls-srtla/config.toml:ro\n/srv/extra:/extra:rw\ntmpfs=/tmp'
         self.env.update(SLS_LEGACY_PUBLISHER_ALIASES='false', SLS_CONFIG_FILE='new.toml')
         run = self.srtla_run(self.run_script([], self.helper_script('recreate_container srtla-server image fallback')))
         self.assertEqual([a for a in run if a.startswith('SLS_LEGACY')], ['SLS_LEGACY_PUBLISHER_ALIASES=false'])
         self.assertEqual([a for a in run if 'config.toml' in a],
                          [f"{(self.root / 'new.toml').resolve()}:/etc/sls-srtla/config.toml:ro"])
         self.assertIn('/srv/extra:/extra:rw', run)
+        self.assertIn('type=tmpfs,destination=/tmp', run)
 
     def test_srtla_update_with_bad_settings_keeps_the_container(self):
         self.env['MOCK_CONTAINERS'] = 'srtla-server'
-        for extra in {'SLS_CONFIG_FILE': 'missing.toml'}, {'SLS_LEGACY_STATS_MODE': 'x', 'FAIL_SLS_CHECK': '1'}:
+        for extra in {'SLS_CONFIG_FILE': 'missing.toml'}, {'SLS_LEGACY_STATS_MODE': 'x', 'FAIL_SLS_CHECK': '1'}, {'FAIL_MOUNTS': '1'}:
             with self.subTest(extra=extra):
                 (self.root / 'calls').write_text('')
                 script = self.helper_script('recreate_container srtla-server image fallback')
