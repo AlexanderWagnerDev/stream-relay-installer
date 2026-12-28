@@ -457,12 +457,13 @@ function recover_interrupted_update() {
     docker rm -f "$cname-update" >/dev/null || return 1
   fi
   if container_exists "$cname-previous"; then
-    if container_exists "$cname"; then
-      # The new container was complete before it got its final name.
+    if container_exists "$cname" &&
+      [[ "$(docker inspect "$cname" --format '{{.State.Status}}' 2>/dev/null)" == "running" ]]; then
       docker rm -f "$cname-previous" >/dev/null || return 1
     else
-      docker rename "$cname-previous" "$cname" || return 1
-      [[ "$lang" == "de" ]] && echo -e "${INFO}Container $cname nach abgebrochenem Update wiederhergestellt.${NC}" || echo -e "${INFO}Restored container $cname after an interrupted update.${NC}"
+      # The update stopped this container, so start it again: the next update
+      # could fail before it replaces it. A failed start must not block that update.
+      restore_previous_container "$cname" true || container_exists "$cname" || return 1
     fi
   fi
 }
@@ -548,6 +549,8 @@ function recreate_container() {
   local sls_config_file="" sls_override=""
   if [[ "$cname" == "srtla-server" && -n "${SLS_CONFIG_FILE:-}" ]]; then
     sls_config_file=$(resolve_sls_config_file "$SLS_CONFIG_FILE") || return 1
+    # The new file replaces the active one, also if that uses another path.
+    existing_env=$(sed '/^SLS_CONFIG=/d' <<< "$existing_env")$'\n'"SLS_CONFIG=$SLS_CONFIG_TARGET"
   fi
   local env_entry
   if [[ "$cname" == "slspanel" ]]; then
@@ -769,9 +772,11 @@ function recreate_container() {
   local sls_checked_image="" sls_checked_config=""
   if (( ${#sls_setting_args[@]} > 0 )); then
     build_sls_check_args "$existing_env" "${sls_setting_args[@]}"
+    # The image rejects an admin key together with database.admin_key_file.
+    if (( sls_admin_key_present )); then SLS_CHECK_ARGS+=(-e SLS_ADMIN_KEY); fi
     # Check exactly the image that the new container uses.
     if ! sls_checked_image=$(docker inspect "$cname-update" --format '{{.Image}}') ||
-      ! sls_checked_config=$(check_sls_settings "$sls_checked_image" "${SLS_CHECK_ARGS[@]}"); then
+      ! sls_checked_config=$(SLS_ADMIN_KEY="$sls_admin_key_value" check_sls_settings "$sls_checked_image" "${SLS_CHECK_ARGS[@]}"); then
       docker rm -f "$cname-update" >/dev/null 2>&1 || true
       return 1
     fi
@@ -792,7 +797,7 @@ function recreate_container() {
   # The configuration file could have been edited since the check.
   if [[ -n "$sls_checked_image" ]]; then
     local sls_started_config
-    if ! sls_started_config=$(check_sls_settings "$sls_checked_image" "${SLS_CHECK_ARGS[@]}") ||
+    if ! sls_started_config=$(SLS_ADMIN_KEY="$sls_admin_key_value" check_sls_settings "$sls_checked_image" "${SLS_CHECK_ARGS[@]}") ||
       [[ "$sls_started_config" != "$sls_checked_config" ]]; then
       [[ "$lang" == "de" ]] && echo -e "${ERROR}Die Config-Datei wurde während des Updates geändert. Bitte das Update erneut starten.${NC}" >&2 || echo -e "${ERROR}The configuration file changed during the update. Please run the update again.${NC}" >&2
       restore_previous_container "$cname" "$was_running" || true
