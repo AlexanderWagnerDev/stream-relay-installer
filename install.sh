@@ -445,7 +445,8 @@ function start_services() {
 }
 
 function container_exists() {
-  docker ps -a --format '{{.Names}}' | grep -qx -- "$1"
+  local cname="$1"
+  docker ps -a --format '{{.Names}}' | grep -qx -- "$cname"
 }
 
 # An interrupted update leaves the replaced container as NAME-previous and an
