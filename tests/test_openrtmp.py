@@ -16,15 +16,34 @@ SLS_KEY = 'ak_' + 'C' * 52
 a = sys.argv[1:]
 with open(os.environ['CALLS'], 'a') as f:
     f.write(json.dumps(a) + '\n')
-if a[:4] == ['run', '-d', '--name', 'slspanel'] and '-e' in a:
+if (a[:4] == ['run', '-d', '--name', 'slspanel'] or a[:3] == ['create', '--name', 'slspanel-update']) and '-e' in a:
     # Verify the secret reaches Docker via the client environment, not argv.
     with open(os.environ['CALLS'] + '.password', 'a') as f:
         f.write(os.environ.get('PASSWORD', '<unset>') + '\n')
-if a[:2] == ['run', '--rm'] and os.environ.get('FAIL_SLS_CHECK'):
-    sys.exit(78)
+names_file = os.environ['CALLS'] + '.names'
+if not os.path.exists(names_file):
+    with open(names_file, 'w') as f:
+        f.write(os.environ.get('MOCK_CONTAINERS', 'rtmp-server\nrtmppanel'))
+with open(names_file) as f:
+    names = f.read().splitlines()
+if a[:2] == ['create', '--name']: names.append(a[2])
+elif a[0] == 'rename': names[names.index(a[1])] = a[2]
+elif a[0] == 'rm': names = [n for n in names if n not in a]
+with open(names_file, 'w') as f:
+    f.write('\n'.join(names))
+if a[:2] == ['run', '--rm']:
+    if os.environ.get('FAIL_SLS_CHECK'):
+        sys.exit(78)
+    if os.environ.get('MOCK_CONFIG_CHANGES'):
+        with open(os.environ['CALLS']) as f:
+            print(sum('--print-config' in l for l in f))
+if a[0] == 'start' and os.environ.get('FAIL_START'):
+    # Only the new container fails; the previous one has no leftover name then.
+    if a[1] + '-previous' in names:
+        sys.exit(1)
 if a[:2] == ['network', 'connect'] and os.environ.get('FAIL_NETWORK_CONNECT'):
     sys.exit(1)
-if a[:2] == ['run', '-d'] and 'srtla-server' in a:
+if (a[:2] == ['run', '-d'] and 'srtla-server' in a) or a[:3] == ['create', '--name', 'srtla-server-update']:
     with open(os.environ['CALLS'] + '.sls_admin_key', 'a') as f:
         f.write(os.environ.get('SLS_ADMIN_KEY', '<unset>') + '\n')
 if a[0] == 'logs' and a[1] == 'srtla-server':
@@ -41,13 +60,14 @@ elif a[0] == 'inspect':
     if 'PortBindings' in fmt: print('8090:80/tcp 1935:1935/tcp')
     elif 'RestartPolicy' in fmt: print('unless-stopped')
     elif 'State.Running' in fmt: print('true')
+    elif fmt == '{{.Image}}': print('sha256:checked')
     elif 'Health.Status' in fmt: print('healthy')
     elif 'NetworkSettings.Networks' in fmt: print(os.environ.get('MOCK_NETWORKS', 'bridge'))
     elif '.Mounts' in fmt and os.environ.get('FAIL_MOUNTS'): sys.exit(1)
     elif '.Mounts' in fmt: print(os.environ.get('MOCK_MOUNTS', ''))
     elif 'Config.Env' in fmt: print(os.environ.get('MOCK_CONTAINER_ENV', ''))
 elif a[0] == 'ps':
-    print(os.environ.get('MOCK_CONTAINERS', 'rtmp-server\nrtmppanel'))
+    print('\n'.join(names))
 '''
 
 
@@ -132,7 +152,7 @@ class OpenRTMPTest(unittest.TestCase):
                 self.env['MOCK_CONTAINER_ENV'] = 'REQUIRE_LOGIN=True\n' + existing
                 calls = self.run_script([], self.helper_script(
                     'recreate_container rtmppanel image fallback'))
-                panel = next(a for a in calls if a[:4] == ['run', '-d', '--name', 'rtmppanel'])
+                panel = next(a for a in calls if a[:3] == ['create', '--name', 'rtmppanel-update'])
                 self.assertEqual([a for a in panel if a.startswith('SESSION_COOKIE_SECURE')], expected)
 
     def test_legacy_update_preserves_host_port_and_adds_database(self):
@@ -140,12 +160,12 @@ class OpenRTMPTest(unittest.TestCase):
         script = self.root / 'update.sh'
         script.write_text(functions + '\nlang=en\nrecreate_container rtmp-server alexanderwagnerdev/rtmp-server:latest ghcr.io/alexanderwagnerdev/rtmp-server:latest\n')
         calls = self.run_script([], script)
-        run = next(a for a in calls if a[:2] == ['run', '-d'])
+        run = next(a for a in calls if a[0] == 'create')
         self.assertIn('8090:8080/tcp', run)
         self.assertNotIn('8090:80/tcp', run)
         self.assertIn('rtmp-server-data:/data', run)
         self.assertEqual(run[run.index('--network') + 1], 'openrtmp')
-        self.assertIn(['network', 'connect', 'bridge', 'rtmp-server'], calls)
+        self.assertIn(['network', 'connect', 'bridge', 'rtmp-server-update'], calls)
         self.assertLess(next(i for i, a in enumerate(calls) if a[0] == 'pull'),
                         next(i for i, a in enumerate(calls) if a[0] == 'stop'))
 
@@ -212,7 +232,7 @@ class OpenRTMPTest(unittest.TestCase):
         self.env['MOCK_CONTAINER_ENV'] = 'SLS_ADMIN_KEY=' + key + '\nTZ=UTC'
         calls = self.run_script([], self.helper_script(
             'recreate_container srtla-server image fallback'))
-        run = next(a for a in calls if a[:4] == ['run', '-d', '--name', 'srtla-server'])
+        run = next(a for a in calls if a[:3] == ['create', '--name', 'srtla-server-update'])
         self.assertIn('SLS_ADMIN_KEY', run)
         self.assertFalse(any(key in arg for arg in run))
         self.assertIn('TZ=UTC', run)
@@ -236,7 +256,7 @@ class OpenRTMPTest(unittest.TestCase):
         )
         calls = self.run_script([], self.helper_script(
             'recreate_container slspanel image fallback'))
-        panel = next(a for a in calls if a[:4] == ['run', '-d', '--name', 'slspanel'])
+        panel = next(a for a in calls if a[:3] == ['create', '--name', 'slspanel-update'])
         self.assertIn('USERNAME=alice', panel)
         self.assertIn('PASSWORD', panel)
         self.assertFalse(any(a.startswith('PASSWORD=') for a in panel))
@@ -257,7 +277,7 @@ class OpenRTMPTest(unittest.TestCase):
         )
         calls = self.run_script([], self.helper_script(
             'recreate_container slspanel image fallback'))
-        panel = next(a for a in calls if a[:4] == ['run', '-d', '--name', 'slspanel'])
+        panel = next(a for a in calls if a[:3] == ['create', '--name', 'slspanel-update'])
         self.assertIn('USERNAME=old', panel)
         self.assertIn('PASSWORD', panel)
         self.assertFalse(any(a.startswith('PASSWORD=') for a in panel))
@@ -323,7 +343,7 @@ class OpenRTMPTest(unittest.TestCase):
         )
         calls = self.run_script([], self.helper_script(
             'recreate_container slspanel image fallback'))
-        panel = next(a for a in calls if a[:4] == ['run', '-d', '--name', 'slspanel'])
+        panel = next(a for a in calls if a[:3] == ['create', '--name', 'slspanel-update'])
         self.assertIn('USERNAME=', panel)
         self.assertNotIn('USERNAME=old-admin', panel)
         self.assertIn('secure-password', (self.root / 'calls.password').read_text())
@@ -377,7 +397,7 @@ class OpenRTMPTest(unittest.TestCase):
         )
         calls = self.run_script([], self.helper_script(
             'recreate_container slspanel image fallback'))
-        panel = next(a for a in calls if a[:4] == ['run', '-d', '--name', 'slspanel'])
+        panel = next(a for a in calls if a[:3] == ['create', '--name', 'slspanel-update'])
         self.assertIn('SLS_STATS_SCHEME=https', panel)
         self.assertIn('SLS_STATS_PUBLIC_DOMAIN_IP=stats.example.com', panel)
         self.assertNotIn('SLS_STATS_SCHEME=http', panel)
@@ -405,7 +425,7 @@ class OpenRTMPTest(unittest.TestCase):
         return script
 
     def srtla_run(self, calls):
-        return next(a for a in reversed(calls) if a[:2] == ['run', '-d'] and 'srtla-server' in a)
+        return next(a for a in reversed(calls) if (a[:2] == ['run', '-d'] and 'srtla-server' in a) or a[:3] == ['create', '--name', 'srtla-server-update'])
 
     def test_srtla_install_accepts_old_keys_and_own_config(self):
         config = self.root / 'my config.toml'
@@ -462,19 +482,58 @@ class OpenRTMPTest(unittest.TestCase):
                                         capture_output=True, text=True)
                 self.assertNotEqual(result.returncode, 0)
                 calls = [json.loads(l) for l in (self.root / 'calls').read_text().splitlines()]
-                self.assertFalse(any(a[0] in ('stop', 'rm') for a in calls))
+                self.assertFalse(any(a[0] in ('stop', 'rename') for a in calls))
+                self.assertFalse(any(a[0] == 'rm' and 'srtla-server' in a for a in calls))
+                self.assertEqual((self.root / 'calls.names').read_text(), 'srtla-server')
+
+    def failed_srtla_update(self, **extra):
+        self.env['MOCK_CONTAINERS'] = 'srtla-server'
+        self.env['MOCK_MOUNTS'] = '/srv/config.toml:/etc/sls-srtla/config.toml:ro'
+        script = self.helper_script('recreate_container srtla-server image fallback')
+        result = subprocess.run(['bash', str(script)], cwd=self.root, env=dict(self.env, **extra),
+                                capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        calls = [json.loads(l) for l in (self.root / 'calls').read_text().splitlines()]
+        # The old container has its name back and runs again.
+        self.assertEqual((self.root / 'calls.names').read_text(), 'srtla-server')
+        self.assertIn(['rename', 'srtla-server-previous', 'srtla-server'], calls)
+        self.assertEqual([a for a in calls if a[0] in ('start', 'rename')][-1], ['start', 'srtla-server'])
+
+    def test_srtla_update_restores_the_container_when_start_fails(self):
+        self.failed_srtla_update(FAIL_START='1')
+
+    def test_srtla_update_restores_the_container_when_config_changes(self):
+        self.failed_srtla_update(MOCK_CONFIG_CHANGES='1')
+
+    def test_interrupted_update_is_recovered(self):
+        for leftovers in ('srtla-server-previous\nsrtla-server-update',
+                          'srtla-server-previous\nsrtla-server', 'srtla-server\nsrtla-server-update'):
+            with self.subTest(leftovers=leftovers):
+                (self.root / 'calls.names').write_text(leftovers)
+                self.run_script([], self.helper_script('recreate_container srtla-server image fallback'))
+                self.assertEqual((self.root / 'calls.names').read_text(), 'srtla-server')
+
+    def test_srtla_check_gets_only_the_config_read_only(self):
+        self.env['MOCK_CONTAINERS'] = 'srtla-server'
+        self.env['MOCK_CONTAINER_ENV'] = 'SLS_CONFIG=/conf/own.toml\nSLS_LEGACY_STATS_MODE=disabled'
+        self.env['MOCK_MOUNTS'] = '/srv/conf:/conf:rw\n/srv/extra:/extra:rw\ntmpfs=/scratch'
+        calls = self.run_script([], self.helper_script('recreate_container srtla-server image fallback'))
+        check = next(a for a in calls if a[:2] == ['run', '--rm'])
+        self.assertEqual(check, ['run', '--rm', '-e', 'SLS_LEGACY_STATS_MODE=disabled', '-e', 'SLS_CONFIG=/conf/own.toml',
+                                 '-v', '/srv/conf:/conf:ro', 'sha256:checked', '--print-config'])
+        self.assertIn('/srv/conf:/conf:rw', self.srtla_run(calls))
 
     def test_update_preserves_extra_networks_and_migrates_panel_api(self):
         self.env['MOCK_NETWORKS'] = 'bridge\nmetrics'
         self.env['MOCK_CONTAINER_ENV'] = 'LRTMP2_API_URL=http://192.0.2.10:8190\nREQUIRE_LOGIN=False'
         calls = self.run_script([], self.helper_script('recreate_container rtmppanel image fallback'))
-        run = next(a for a in calls if a[:2] == ['run', '-d'])
+        run = next(a for a in calls if a[0] == 'create')
         self.assertEqual(run[run.index('--network') + 1], 'openrtmp')
         self.assertIn('LRTMP2_API_URL=http://rtmp-server:8080', run)
         self.assertIn('LRTMP2_STATS_URL=http://192.0.2.10:8190', run)
         self.assertIn('ALLOW_INSECURE_NO_LOGIN=1', run)
-        self.assertIn(['network', 'connect', 'bridge', 'rtmppanel'], calls)
-        self.assertIn(['network', 'connect', 'metrics', 'rtmppanel'], calls)
+        self.assertIn(['network', 'connect', 'bridge', 'rtmppanel-update'], calls)
+        self.assertIn(['network', 'connect', 'metrics', 'rtmppanel-update'], calls)
 
     def test_network_attachment_failure_aborts_installation(self):
         self.env['FAIL_NETWORK_CONNECT'] = '1'
