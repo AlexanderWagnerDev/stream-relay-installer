@@ -32,6 +32,8 @@ elif a[0] == 'rm': names = [n for n in names if n not in a]
 with open(names_file, 'w') as f:
     f.write('\n'.join(names))
 if a[:2] == ['run', '--rm']:
+    with open(os.environ['CALLS'] + '.check_key', 'a') as f:
+        f.write((os.environ.get('SLS_ADMIN_KEY', '') if 'SLS_ADMIN_KEY' in a else '<unset>') + '\n')
     if os.environ.get('FAIL_SLS_CHECK'):
         sys.exit(78)
     if os.environ.get('MOCK_CONFIG_CHANGES'):
@@ -60,6 +62,7 @@ elif a[0] == 'inspect':
     if 'PortBindings' in fmt: print('8090:80/tcp 1935:1935/tcp')
     elif 'RestartPolicy' in fmt: print('unless-stopped')
     elif 'State.Running' in fmt: print('true')
+    elif 'State.Status' in fmt: print(os.environ.get('MOCK_STATUS', 'running'))
     elif fmt == '{{.Image}}': print('sha256:checked')
     elif 'Health.Status' in fmt: print('healthy')
     elif 'NetworkSettings.Networks' in fmt: print(os.environ.get('MOCK_NETWORKS', 'bridge'))
@@ -467,7 +470,7 @@ class OpenRTMPTest(unittest.TestCase):
         self.env.update(SLS_LEGACY_PUBLISHER_ALIASES='false', SLS_CONFIG_FILE='new.toml')
         run = self.srtla_run(self.run_script([], self.helper_script('recreate_container srtla-server image fallback')))
         self.assertEqual([a for a in run if a.startswith('SLS_LEGACY')], ['SLS_LEGACY_PUBLISHER_ALIASES=false'])
-        self.assertEqual([a for a in run if 'config.toml' in a],
+        self.assertEqual([a for a in run if a.endswith('config.toml:ro')],
                          [f"{(self.root / 'new.toml').resolve()}:/etc/sls-srtla/config.toml:ro"])
         self.assertIn('/srv/extra:/extra:rw', run)
         self.assertIn('type=tmpfs,destination=/tmp', run)
@@ -512,6 +515,43 @@ class OpenRTMPTest(unittest.TestCase):
                 (self.root / 'calls.names').write_text(leftovers)
                 self.run_script([], self.helper_script('recreate_container srtla-server image fallback'))
                 self.assertEqual((self.root / 'calls.names').read_text(), 'srtla-server')
+
+    def test_recovered_container_runs_even_if_the_next_update_fails(self):
+        for leftovers in 'srtla-server-previous\nsrtla-server-update', 'srtla-server-previous\nsrtla-server':
+            with self.subTest(leftovers=leftovers):
+                (self.root / 'calls').write_text('')
+                (self.root / 'calls.names').write_text(leftovers)
+                script = self.helper_script('recreate_container srtla-server image fallback')
+                result = subprocess.run(['bash', str(script)], cwd=self.root, capture_output=True, text=True,
+                                        env=dict(self.env, SLS_CONFIG_FILE='missing.toml', MOCK_STATUS='created'))
+                self.assertNotEqual(result.returncode, 0)
+                calls = [json.loads(l) for l in (self.root / 'calls').read_text().splitlines()]
+                self.assertEqual([a for a in calls if a[0] in ('start', 'rename')],
+                                 [['rename', 'srtla-server-previous', 'srtla-server'], ['start', 'srtla-server']])
+                self.assertEqual((self.root / 'calls.names').read_text(), 'srtla-server')
+
+    def test_srtla_update_replaces_config_at_another_path(self):
+        (self.root / 'new.toml').write_text('')
+        self.env['MOCK_CONTAINERS'] = 'srtla-server'
+        self.env['MOCK_CONTAINER_ENV'] = 'SLS_CONFIG=/conf/own.toml'
+        self.env['MOCK_MOUNTS'] = '/srv/conf:/conf:ro'
+        self.env['SLS_CONFIG_FILE'] = 'new.toml'
+        calls = self.run_script([], self.helper_script('recreate_container srtla-server image fallback'))
+        run = self.srtla_run(calls)
+        self.assertEqual([a for a in run if a.startswith('SLS_CONFIG=')], ['SLS_CONFIG=/etc/sls-srtla/config.toml'])
+        new = f"{(self.root / 'new.toml').resolve()}:/etc/sls-srtla/config.toml:ro"
+        self.assertIn(new, run)
+        check = next(a for a in calls if a[:2] == ['run', '--rm'])
+        self.assertEqual(check, ['run', '--rm', '-e', 'SLS_CONFIG=/etc/sls-srtla/config.toml', '-v', new,
+                                 'sha256:checked', '--print-config'])
+
+    def test_srtla_checks_get_the_admin_key_outside_argv(self):
+        self.env['MOCK_CONTAINERS'] = 'srtla-server'
+        self.env['MOCK_CONTAINER_ENV'] = 'SLS_ADMIN_KEY=' + SLS_KEY
+        self.env['MOCK_MOUNTS'] = '/srv/config.toml:/etc/sls-srtla/config.toml:ro'
+        calls = self.run_script([], self.helper_script('recreate_container srtla-server image fallback'))
+        self.assertEqual((self.root / 'calls.check_key').read_text().splitlines(), [SLS_KEY, SLS_KEY])
+        self.assertNotIn(SLS_KEY, json.dumps(calls))
 
     def test_srtla_check_gets_only_the_config_read_only(self):
         self.env['MOCK_CONTAINERS'] = 'srtla-server'
