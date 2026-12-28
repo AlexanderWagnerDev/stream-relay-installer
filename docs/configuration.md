@@ -82,7 +82,7 @@ For all other settings, copy [`config.toml`](https://github.com/AlexanderWagnerD
 SLS_LEGACY_PUBLISHER_ALIASES=true SLS_CONFIG_FILE=/path/to/config.toml bash install.sh
 ```
 
-Leave out what you do not need. Later updates keep these settings. Invalid settings abort an update before the running container is stopped. After editing the file, run `docker restart srtla-server`.
+Leave out what you do not need. Later updates keep these settings. Invalid settings abort an update before the running container is stopped. Do not edit the file during an update. If the new container cannot start, the installer restores the old one; after an interrupted update, choose option 4 again. After editing the file, run `docker restart srtla-server`.
 
 ### Alte Publisher-Keys und eigene sls-srtla-Konfiguration
 
@@ -93,7 +93,7 @@ Für alles andere die [`config.toml`](https://github.com/AlexanderWagnerDev/srtl
 - **Compose:** Die Variablen in `.env` setzen. Für eine eigene Datei die vorbereitete Zeile in der `docker-compose.yml` aktivieren (siehe oben) und `docker compose --profile srtla up -d` ausführen.
 - **Shell-Installer:** Eine Neuinstallation fragt nach den alten Keys und nach dem Pfad zur eigenen Datei. Bei einer bestehenden Installation den Befehl oben verwenden und Option 4 (Aktualisieren) wählen. Nicht benötigte Angaben weglassen.
 
-Spätere Updates behalten diese Einstellungen. Ungültige Einstellungen brechen ein Update ab, bevor der laufende Container gestoppt wird. Nach Änderungen an der Datei `docker restart srtla-server` ausführen.
+Spätere Updates behalten diese Einstellungen. Ungültige Einstellungen brechen ein Update ab, bevor der laufende Container gestoppt wird. Die Datei während eines Updates nicht ändern. Startet der neue Container nicht, stellt der Installer den alten wieder her; nach einem abgebrochenen Update erneut Option 4 wählen. Nach Änderungen an der Datei `docker restart srtla-server` ausführen.
 
 ## Installer networking / Installer-Netzwerk
 
