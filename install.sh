@@ -173,13 +173,38 @@ function resolve_sls_config_file() {
 }
 
 # Let the image check its settings while an old container is still running.
+# Prints the resulting configuration.
 function check_sls_settings() {
   local image="$1"
   shift
-  if ! docker run --rm "$@" "$image" --print-config >/dev/null; then
+  if ! docker run --rm "$@" "$image" --print-config; then
     [[ "$lang" == "de" ]] && echo -e "${ERROR}SRTLA-Server-Einstellungen ungültig oder Config-Datei nicht lesbar (chmod 644). Abbruch.${NC}" >&2 || echo -e "${ERROR}SRTLA server settings are invalid or the configuration file is not readable (chmod 644). Aborting.${NC}" >&2
     return 1
   fi
+}
+
+# Reduce the server arguments to what the settings check needs: environment
+# settings and the read-only configuration mount. Sets SLS_CHECK_ARGS.
+function build_sls_check_args() {
+  local config_path entry target
+  config_path=$(sed -n 's/^SLS_CONFIG=//p' <<< "$1" | tail -1)
+  config_path="${config_path:-$SLS_CONFIG_TARGET}"
+  shift
+  SLS_CHECK_ARGS=()
+  while (( $# > 1 )); do
+    case "$1" in
+      -e) SLS_CHECK_ARGS+=(-e "$2") ;;
+      -v)
+        entry="${2%:*}"
+        target="${entry##*:}"
+        if [[ "$config_path" == "$target" || "$config_path" == "$target"/* ]]; then
+          SLS_CHECK_ARGS+=(-e "SLS_CONFIG=$config_path" -v "$entry:ro")
+        fi
+        ;;
+      *) ;; # Other mounts are not needed to check the settings.
+    esac
+    shift 2
+  done
 }
 
 function generate_sls_admin_key() {
@@ -419,12 +444,49 @@ function start_services() {
   done
 }
 
+function container_exists() {
+  docker ps -a --format '{{.Names}}' | grep -qx -- "$1"
+}
+
+# An interrupted update leaves the replaced container as NAME-previous and an
+# unused new one as NAME-update.
+function recover_interrupted_update() {
+  local cname="$1"
+  if container_exists "$cname-update"; then
+    docker rm -f "$cname-update" >/dev/null || return 1
+  fi
+  if container_exists "$cname-previous"; then
+    if container_exists "$cname"; then
+      # The new container was complete before it got its final name.
+      docker rm -f "$cname-previous" >/dev/null || return 1
+    else
+      docker rename "$cname-previous" "$cname" || return 1
+      [[ "$lang" == "de" ]] && echo -e "${INFO}Container $cname nach abgebrochenem Update wiederhergestellt.${NC}" || echo -e "${INFO}Restored container $cname after an interrupted update.${NC}"
+    fi
+  fi
+}
+
+function restore_previous_container() {
+  local cname="$1"
+  local was_running="$2"
+  if container_exists "$cname-previous"; then
+    docker rm -f "$cname" >/dev/null 2>&1 || true
+    docker rename "$cname-previous" "$cname" || return 1
+  fi
+  if [[ "$was_running" == "true" ]]; then
+    docker start "$cname" >/dev/null || return 1
+  fi
+  [[ "$lang" == "de" ]] && echo -e "${INFO}Vorheriger Container $cname wurde wiederhergestellt.${NC}" >&2 || echo -e "${INFO}Restored the previous container $cname.${NC}" >&2
+}
+
 function recreate_container() {
   local cname="$1"
   local image="$2"
   local fallback_image="$3"
 
-  if ! docker ps -a --format '{{.Names}}' | grep -q "^$cname$"; then
+  recover_interrupted_update "$cname" || return 1
+
+  if ! container_exists "$cname"; then
     [[ "$lang" == "de" ]] && echo -e "${INFO}Container $cname existiert nicht, überspringe...${NC}" || echo -e "${INFO}Container $cname does not exist, skipping...${NC}"
     return 0
   fi
@@ -681,11 +743,6 @@ function recreate_container() {
   # Download before removing the running container so a registry outage
   # leaves the existing service available.
   docker_pull_fallback "$image" "$fallback_image"
-  if (( ${#sls_setting_args[@]} > 0 )); then
-    check_sls_settings "$image" "${sls_setting_args[@]}" || return 1
-  fi
-  docker stop "$cname" 2>/dev/null || true
-  docker rm "$cname" 2>/dev/null || true
 
   local restart_flag=""
   if [[ "$restart_policy" == "unless-stopped" ]]; then
@@ -694,15 +751,54 @@ function recreate_container() {
     restart_flag="--restart always"
   fi
 
+  # Complete the new container first; the old one keeps running until then.
   # shellcheck disable=SC2086
-  if ! PASSWORD="$sls_password" SLS_ADMIN_KEY="$sls_admin_key_value" docker run -d --name "$cname" $restart_flag "${run_args[@]}" "$image"; then
+  if ! PASSWORD="$sls_password" SLS_ADMIN_KEY="$sls_admin_key_value" docker create --name "$cname-update" $restart_flag "${run_args[@]}" "$image" >/dev/null; then
+    docker rm -f "$cname-update" >/dev/null 2>&1 || true
+    [[ "$lang" == "de" ]] && echo -e "${ERROR}Container $cname konnte nicht erstellt werden.${NC}" >&2 || echo -e "${ERROR}Failed to create container $cname.${NC}" >&2
+    return 1
+  fi
+  for network in "${networks[@]:1}"; do
+    if ! docker network connect "$network" "$cname-update"; then
+      docker rm -f "$cname-update" >/dev/null 2>&1 || true
+      return 1
+    fi
+  done
+
+  local sls_checked_image="" sls_checked_config=""
+  if (( ${#sls_setting_args[@]} > 0 )); then
+    build_sls_check_args "$existing_env" "${sls_setting_args[@]}"
+    # Check exactly the image that the new container uses.
+    if ! sls_checked_image=$(docker inspect "$cname-update" --format '{{.Image}}') ||
+      ! sls_checked_config=$(check_sls_settings "$sls_checked_image" "${SLS_CHECK_ARGS[@]}"); then
+      docker rm -f "$cname-update" >/dev/null 2>&1 || true
+      return 1
+    fi
+  fi
+
+  local was_running
+  was_running=$(docker inspect "$cname" --format '{{.State.Running}}' 2>/dev/null || echo "false")
+  docker stop "$cname" >/dev/null 2>&1 || true
+  if ! docker rename "$cname" "$cname-previous" ||
+    ! docker rename "$cname-update" "$cname" ||
+    ! docker start "$cname" >/dev/null; then
     [[ "$lang" == "de" ]] && echo -e "${ERROR}Container $cname konnte nicht gestartet werden.${NC}" >&2 || echo -e "${ERROR}Failed to start container $cname.${NC}" >&2
+    restore_previous_container "$cname" "$was_running" || true
+    docker rm -f "$cname-update" >/dev/null 2>&1 || true
     return 1
   fi
 
-  for network in "${networks[@]:1}"; do
-    docker network connect "$network" "$cname" || return 1
-  done
+  # The configuration file could have been edited since the check.
+  if [[ -n "$sls_checked_image" ]]; then
+    local sls_started_config
+    if ! sls_started_config=$(check_sls_settings "$sls_checked_image" "${SLS_CHECK_ARGS[@]}") ||
+      [[ "$sls_started_config" != "$sls_checked_config" ]]; then
+      [[ "$lang" == "de" ]] && echo -e "${ERROR}Die Config-Datei wurde während des Updates geändert. Bitte das Update erneut starten.${NC}" >&2 || echo -e "${ERROR}The configuration file changed during the update. Please run the update again.${NC}" >&2
+      restore_previous_container "$cname" "$was_running" || true
+      return 1
+    fi
+  fi
+  docker rm "$cname-previous" >/dev/null || return 1
 
   [[ "$lang" == "de" ]] && echo -e "${SUCCESS}Container $cname wurde neu erstellt.${NC}" || echo -e "${SUCCESS}Container $cname has been recreated.${NC}"
 
@@ -762,7 +858,14 @@ function update_services() {
 }
 
 function uninstall_services() {
+  local leftover
   for cname in rtmp-server srtla-server slspanel rtmppanel wud; do
+    # Leftovers of an interrupted update.
+    for leftover in "$cname-update" "$cname-previous"; do
+      if container_exists "$leftover"; then
+        docker rm -f "$leftover" || true
+      fi
+    done
     if docker ps -a --format '{{.Names}}' | grep -q "^$cname$"; then
       docker rm -f "$cname" || true
       [[ "$lang" == "de" ]] && echo -e "${INFO}Container $cname entfernt.${NC}" || echo -e "${INFO}Removed container $cname.${NC}"
@@ -1146,7 +1249,7 @@ if [[ "$mainaction" == "1" ]]; then
     fi
     if (( ${#srtla_setting_args[@]} > 0 )); then
       SLS_ADMIN_KEY="$sls_admin_key" check_sls_settings "alexanderwagnerdev/srtla-server:beta" \
-        "${srtla_key_args[@]}" "${srtla_setting_args[@]}" || exit 1
+        "${srtla_key_args[@]}" "${srtla_setting_args[@]}" >/dev/null || exit 1
     fi
 
     if [[ "$use_wud_labels" =~ ^[JjYy] ]]; then
