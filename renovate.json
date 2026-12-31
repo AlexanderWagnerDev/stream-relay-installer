@@ -1,0 +1,141 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests"
+  ],
+  "ignorePresets": [
+    "group:monorepos",
+    "group:recommended"
+  ],
+  "dependencyDashboard": {
+    "enabled": true
+  },
+  "dependencyDashboardApproval": false,
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "vulnerabilityFixStrategy": "lowest"
+  },
+  "osvVulnerabilityAlerts": true,
+  "minimumReleaseAge": "3 days",
+  "minimumReleaseAgeBehaviour": "timestamp-required",
+  "internalChecksFilter": "strict",
+  "internalChecksAsSuccess": false,
+  "ignoreTests": false,
+  "separateMinorPatch": true,
+  "automerge": false,
+  "automergeType": "pr",
+  "platformAutomerge": false,
+  "prCreation": "immediate",
+  "prHourlyLimit": 0,
+  "lockFileMaintenance": {
+    "enabled": true,
+    "minimumReleaseAge": null,
+    "automerge": false
+  },
+  "baseBranchPatterns": [
+    "$default",
+    "beta",
+    "own",
+    "/^release\\//",
+    "/^maintenance\\//",
+    "/^stable\\//",
+    "/^feature\\//"
+  ],
+  "packageRules": [
+    {
+      "description": "Major updates: 7-day cooldown, never automerge",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "minimumReleaseAge": "7 days",
+      "automerge": false
+    },
+    {
+      "description": "Digest updates: manual; raise them even without a release timestamp (no automerge either way)",
+      "matchUpdateTypes": [
+        "digest",
+        "pinDigest"
+      ],
+      "minimumReleaseAgeBehaviour": "timestamp-optional",
+      "automerge": false
+    },
+    {
+      "description": "Initial pinning: manual review",
+      "matchUpdateTypes": [
+        "pin"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "Pre-1.0 packages: no automerge, breaking changes are possible in minor and patch",
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "matchCurrentVersion": "/^[\\^~=<>v ]*0\\./",
+      "automerge": false
+    },
+    {
+      "description": "Prerelease versions: no automerge",
+      "matchCurrentVersion": "/(^|[-.+])(alpha|beta|rc|pre|preview|dev|snapshot|nightly)\\d*([-.+]|$)/",
+      "automerge": false
+    },
+    {
+      "description": "Branch beta follows the beta channel of all relay images",
+      "matchBaseBranches": [
+        "beta"
+      ],
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "alexanderwagnerdev/rtmppanel",
+        "alexanderwagnerdev/rtmp-server",
+        "alexanderwagnerdev/slspanel",
+        "alexanderwagnerdev/srtla-server"
+      ],
+      "allowedVersions": "/^beta$/"
+    },
+    {
+      "description": "Branch own follows the own channel of all relay images",
+      "matchBaseBranches": [
+        "own"
+      ],
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "alexanderwagnerdev/rtmppanel",
+        "alexanderwagnerdev/rtmp-server",
+        "alexanderwagnerdev/slspanel",
+        "alexanderwagnerdev/srtla-server"
+      ],
+      "allowedVersions": "/^own$/"
+    },
+    {
+      "description": "Keep the rumdl installer action and native binary version together",
+      "matchPackageNames": [
+        "rvben/rumdl"
+      ],
+      "groupName": "rumdl",
+      "automerge": false
+    }
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Pinned rumdl binary version in the selected branch",
+      "managerFilePatterns": [
+        "/^\\.github\\/markdown-tools\\/rumdl-version\\.txt$/"
+      ],
+      "matchStrings": [
+        "(?<currentValue>\\d+\\.\\d+\\.\\d+)"
+      ],
+      "datasourceTemplate": "github-releases",
+      "depNameTemplate": "rvben/rumdl",
+      "extractVersionTemplate": "^v(?<version>.+)$",
+      "versioningTemplate": "semver"
+    }
+  ]
+}
